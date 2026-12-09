@@ -57,7 +57,7 @@ class WaQueueReconcile extends BaseCommand
 
         $queue->quarantineExpiredClaims();
         if ($action === 'show') {
-            $row = $queue->select('id, to_number, message, processing_at, attempts, last_error')
+            $row = $queue->select('id, to_number, message, summary_date, processing_at, attempts, last_error')
                 ->where('status', 'needs_review')->find($id);
             if ($row !== null) {
                 CLI::write(json_encode($row, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
@@ -74,7 +74,7 @@ class WaQueueReconcile extends BaseCommand
                 return EXIT_ERROR;
             }
             if ($queue->reconcile($id, $sent, $providerId)) {
-                CLI::write($sent ? "Marked {$id} as sent." : "Requeued {$id}; it will be sent when the worker resumes.");
+                CLI::write($sent ? "Marked {$id} as sent." : "Requeued {$id} for the worker to recheck.");
 
                 return EXIT_SUCCESS;
             }

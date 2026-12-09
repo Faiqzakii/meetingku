@@ -19,6 +19,7 @@ class WaMessageQueueModel extends Model
     protected $allowedFields = [
         'to_number', 'message', 'meta_kind', 'meta_meeting_id', 'status', 'attempts', 'max_attempts',
         'scheduled_at', 'processing_at', 'sent_at', 'failed_at', 'last_error', 'provider_message_id',
+        'summary_date',
     ];
 
     public function claimNext(): ?array
@@ -51,7 +52,7 @@ class WaMessageQueueModel extends Model
                 }
 
                 $result = $this->db->table($this->table)
-                    ->select('id, to_number, message, attempts, max_attempts, scheduled_at, processing_at, claim_token')
+                    ->select('id, to_number, message, meta_meeting_id, summary_date, attempts, max_attempts, scheduled_at, processing_at, claim_token')
                     ->where('id', $candidate['id'])->get();
                 $row = $result ? $result->getRowArray() : null;
                 if ($row === null) {
@@ -68,11 +69,25 @@ class WaMessageQueueModel extends Model
 
     public function finishClaim(array $claim, array $changes): bool
     {
+        return $this->updateQueue($this->activeClaim($claim), $changes + ['claim_token' => null]) === 1;
+    }
+
+    public function updateClaimMessage(array $claim, string $message): bool
+    {
+        $cutoff = date('Y-m-d H:i:s', time() - self::CLAIM_TIMEOUT_SECONDS);
+
         return $this->updateQueue(
-            $this->db->table($this->table)->where('id', $claim['id'])
-                ->where('status', 'processing')->where('claim_token', $claim['claim_token']),
-            $changes + ['claim_token' => null],
+            $this->activeClaim($claim)->where('processing_at >', $cutoff),
+            ['message' => $message],
         ) === 1;
+    }
+
+    public function cancelPendingForMeeting(int $meetingId): void
+    {
+        $this->updateQueue(
+            $this->db->table($this->table)->where('meta_meeting_id', $meetingId)->where('status', 'pending'),
+            ['status' => 'cancelled'],
+        );
     }
 
     public function quarantineExpiredClaims(?int $now = null): int
@@ -119,8 +134,13 @@ class WaMessageQueueModel extends Model
         return $result->getRowArray() !== null;
     }
 
-    public function enqueueDailySummary(string $sendDay, string $groupId, string $message, bool $force): int|string|null
-    {
+    public function enqueueDailySummary(
+        string $sendDay,
+        string $groupId,
+        string $agendaDate,
+        string $message,
+        bool $force,
+    ): int|string|null {
         $table = $this->db->escapeIdentifiers($this->db->prefixTable(self::SUMMARY_RUNS_TABLE));
         $onConflict = match ($this->db->DBDriver) {
             'MySQLi' => 'ON DUPLICATE KEY UPDATE send_day = send_day',
@@ -128,7 +148,7 @@ class WaMessageQueueModel extends Model
             default => throw new RuntimeException('Unsupported database driver for the daily WhatsApp summary.'),
         };
 
-        return $this->inTransaction(function () use ($sendDay, $groupId, $message, $force, $table, $onConflict): int|string|null {
+        return $this->inTransaction(function () use ($sendDay, $groupId, $agendaDate, $message, $force, $table, $onConflict): int|string|null {
             // A null queue ID belongs to this transaction; zero records a migrated legacy marker.
             if ($this->db->query("INSERT INTO {$table} (send_day) VALUES (?) {$onConflict}", [$sendDay]) === false) {
                 throw new RuntimeException('Could not reserve the daily WhatsApp summary.');
@@ -145,6 +165,7 @@ class WaMessageQueueModel extends Model
             $queueId = $this->insert([
                 'to_number' => $groupId,
                 'message' => $message,
+                'summary_date' => $agendaDate,
                 'status' => 'pending',
                 'attempts' => 0,
                 'max_attempts' => 3,
@@ -161,6 +182,12 @@ class WaMessageQueueModel extends Model
 
             return $queueId;
         });
+    }
+
+    private function activeClaim(array $claim): BaseBuilder
+    {
+        return $this->db->table($this->table)->where('id', $claim['id'])
+            ->where('status', 'processing')->where('claim_token', $claim['claim_token']);
     }
 
     private function updateQueue(BaseBuilder $builder, array $changes): int

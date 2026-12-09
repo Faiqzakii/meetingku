@@ -126,12 +126,16 @@ class MeetingModel extends Model
             ->getRowArray();
     }
 
-    public function getMeetingsByDateRange($startDate, $endDate)
+    public function getDailyAgenda(string $date): array
     {
+        $endOfDay = $date . ' 23:59:59';
+
         return $this->withRoom()
             ->select('meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status, ruangan.nama_ruangan')
-            ->where('meeting.waktu_mulai >=', $startDate)
-            ->where('meeting.waktu_selesai <=', $endDate)
+            ->where('meeting.waktu_mulai >=', $date . ' 00:00:00')
+            ->where('meeting.waktu_mulai <=', $endOfDay)
+            ->where('meeting.waktu_selesai <=', $endOfDay)
+            ->whereNotIn('meeting.status', ['rejected', 'cancelled'])
             ->get()
             ->getResultArray();
     }
@@ -272,8 +276,8 @@ class MeetingModel extends Model
     public function detachZoomBooking(array $meeting, ?array $replacement = null): bool
     {
         $id = (int) $meeting['id'];
-        if (empty($meeting['zoom_meeting_id'])) {
-            return $replacement === null ? $this->delete($id) : $this->update($id, $replacement);
+        if (empty($meeting['zoom_meeting_id']) && $replacement !== null) {
+            return $this->update($id, $replacement);
         }
 
         if (!$this->db->transBegin()) {
@@ -282,7 +286,7 @@ class MeetingModel extends Model
 
         $committed = false;
         try {
-            if (empty($meeting['zoom_source_meeting_id'])) {
+            if (!empty($meeting['zoom_meeting_id']) && empty($meeting['zoom_source_meeting_id'])) {
                 $next = $this->otherZoomBookings($meeting)
                     ->select('id')
                     ->orderBy('id')
@@ -302,6 +306,9 @@ class MeetingModel extends Model
             }
 
             $saved = $replacement === null ? $this->delete($id) : $this->update($id, $replacement);
+            if ($saved && $replacement === null) {
+                (new WaMessageQueueModel($this->db))->cancelPendingForMeeting($id);
+            }
             $committed = $saved && $this->db->transStatus() && $this->db->transCommit();
             return $committed;
         } finally {

@@ -26,7 +26,7 @@ class WaDailySummary extends BaseCommand
     {
         return $this->enqueue(
             new DateTimeImmutable(),
-            $params['date'] ?? null,
+            $params['date'] ?? (array_key_exists('date', $params) ? '' : null),
             $params['group'] ?? null,
             array_key_exists('force', $params),
         );
@@ -40,6 +40,15 @@ class WaDailySummary extends BaseCommand
     ): int {
         $sendDay = $now->format('Y-m-d');
         $date ??= $now->modify('+1 day')->format('Y-m-d');
+        $agendaDate = preg_match('/^[1-9]\d{3}-\d{2}-\d{2}$/D', $date)
+            ? DateTimeImmutable::createFromFormat('!Y-m-d', $date)
+            : false;
+        if ($agendaDate === false || $agendaDate->format('Y-m-d') !== $date) {
+            CLI::error('Use a valid YYYY-MM-DD date for --date.');
+
+            return EXIT_ERROR;
+        }
+
         $groupId ??= (string) env('WA_DAILY_SUMMARY_GROUP_ID', self::DEFAULT_GROUP_ID);
         $queue = new WaMessageQueueModel();
         if (!$force && $queue->hasDailySummary($sendDay)) {
@@ -48,12 +57,8 @@ class WaDailySummary extends BaseCommand
             return EXIT_SUCCESS;
         }
 
-        $meetings = array_values(array_filter(
-            (new MeetingModel())->getMeetingsByDateRange($date . ' 00:00:00', $date . ' 23:59:59'),
-            static fn (array $meeting): bool => !in_array((string) ($meeting['status'] ?? ''), ['rejected', 'cancelled'], true),
-        ));
-
-        $queueId = $queue->enqueueDailySummary($sendDay, $groupId, WaDailySummaryFormatter::format($date, $meetings), $force);
+        $message = WaDailySummaryFormatter::format($date, (new MeetingModel())->getDailyAgenda($date));
+        $queueId = $queue->enqueueDailySummary($sendDay, $groupId, $date, $message, $force);
         CLI::write($queueId === null
             ? 'Daily summary already queued today (' . $sendDay . ')'
             : 'Daily summary queued: ' . $queueId);

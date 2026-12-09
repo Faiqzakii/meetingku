@@ -108,6 +108,10 @@ php spark wa:daily-summary-scheduler --time 15:00 --sleep 60
 
 Scheduler mengejar jadwal jika hidup kembali setelah jam mulai pada hari yang sama. Enqueue otomatis hanya sekali per tanggal kirim. `wa:daily-summary --force` menambahkan satu pesan ekstra; setelah itu run tanpa `--force` tetap tidak menggandakan ringkasan.
 
+Ringkasan menyimpan tanggal agenda yang dipilih (`--date` atau besok). Worker membaca ulang agenda untuk tanggal itu sebelum setiap percobaan kirim. Rapat yang sudah dihapus, ditolak, atau dibatalkan tidak muncul di ringkasan.
+
+Menghapus meeting membatalkan notifikasi terkait yang masih `pending`. Baris antrean tetap tercatat sebagai `cancelled`; riwayat kirim dan item `needs_review` tidak dihapus. Worker mengecek keberadaan meeting sebelum mengirim notifikasi terkait, tetapi penghapusan setelah pengecekan itu tidak menjamin pesan batal. Notifikasi pribadi lama yang tidak memiliki ID meeting tidak bisa dicocokkan otomatis.
+
 Pesan `processing` yang klaimnya kedaluwarsa (lima menit), atau yang hasil kirimnya tidak pasti, masuk `needs_review`. Worker tidak mengirimnya ulang sendiri. Dari host yang tepercaya:
 
 ```bash
@@ -174,6 +178,12 @@ Keempat service tersebut masih diperlukan dan tetap aktif setelah penghapusan AP
 **Rollback:** hentikan penulisan, worker, dan scheduler. Periksa `php spark migrate:status`, lalu kembalikan skema antrean dan indeks ke batch tepat sebelum upgrade audit. Rekonsiliasi `needs_review` sebelum berpindah karena worker lama tidak memproses status itu. Tanggal ringkasan terakhir dikembalikan ke penanda lama. Rotasi token sengaja tidak dibalik. Jangan membuka kembali versi yang menampilkan token di kalender publik atau image yang menyajikan arsip sesi. Rekonsiliasi pesan yang terlanjur terkirim sebelum menyalakan worker jika database dipulihkan dari backup.
 
 Kalender mengambil rentang hari, minggu, atau bulan yang dibuka. Daftar meeting menampilkan 20 baris per halaman; laporan CSV dan cetak mengambil seluruh hasil filter, dengan periode maksimal 366 hari. Impor pegawai menerima XLSX maksimal 2 MiB, lembar pertama, kolom A–F, dan 250 baris data. Isi NIP dan nomor HP sebagai teks.
+
+### Upgrade pembatalan notifikasi meeting
+
+Cadangkan database. Hentikan penulisan aplikasi, `meetingku-worker`, dan `meetingku-scheduler`. Build image baru dan jalankan `php spark migrate` dari `meetingku-app` seperti pada prosedur di atas. Migrasi membatalkan notifikasi `pending` yang ID meeting-nya sudah tidak ada dan mengisi tanggal agenda dari ringkasan lama yang belum tuntas. Jika migrasi melaporkan tanggal yang tidak valid, periksa baris antrean dengan ID yang disebutkan sebelum mencoba lagi. Nyalakan layanan dari image baru hanya setelah migrasi berhasil.
+
+**Rollback:** hentikan penulisan aplikasi, worker, dan scheduler lagi. Kembalikan hanya migrasi `KeepWaNotificationsCurrent` dan gunakan kode versi sebelumnya. Status `cancelled` tetap dipertahankan. Worker lama mengirim teks ringkasan yang tersimpan tanpa menyusun ulang agenda; tinjau pesan yang masih antre dan rekonsiliasi `needs_review` sebelum menyalakannya lagi.
 
 ### Penghapusan API inbound dan API key MeetingKu
 

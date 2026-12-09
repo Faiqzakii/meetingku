@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restore compact buttons with neutral hover shades and keep the Zoom link input and save action side by side in meeting dialogs.
 - Share neutral button styles across the app, login, and print preview, with consistent filter states and touch targets.
 - Use the shared table styles for the WhatsApp queue, enable keyboard scrolling in wide data tables, and show a no-results message when employee search matches nothing.
+- Cancel unsent WhatsApp notifications when a meeting is deleted and refresh each queued agenda immediately before sending. Run the notification migration before restarting the worker.
 
 ### Changed — GOWA provider (2026-11-06)
 - Replaced the WAHA adapter with external GOWA at `https://gowa.kaltarastats.id`, using case-sensitive device ID `Meetingku` through `X-Device-Id` on status and send requests. Device management/pairing remains in the external dashboard.

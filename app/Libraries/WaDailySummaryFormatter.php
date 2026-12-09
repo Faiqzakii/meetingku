@@ -10,13 +10,13 @@ final class WaDailySummaryFormatter
     {
         $titleDate = self::formatDate($date);
         $lines = [
-            '📋 Agenda kegiatan besok',
+            '📋 Agenda kegiatan',
             $titleDate,
             '',
         ];
 
         if ($meetings === []) {
-            $lines[] = 'Tidak ada kegiatan terjadwal besok.';
+            $lines[] = 'Tidak ada kegiatan terjadwal pada tanggal ini.';
 
             return implode("\n", $lines);
         }

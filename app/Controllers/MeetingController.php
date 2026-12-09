@@ -1297,7 +1297,10 @@ class MeetingController extends Controller
             }
             $recipients = !empty($pegawai['no_hp']) ? [$pegawai['no_hp']] : array_filter([(string) env('whatsapp.to')]);
             foreach ($recipients as $to) {
-                $this->sendWhatsAppMessage($to, $message);
+                $this->sendWhatsAppMessage($to, $message, [
+                    'meta_kind' => $type,
+                    'meta_meeting_id' => $meeting['id'],
+                ]);
             }
         } catch (\Throwable $tex) {
             log_message('error', 'WhatsApp Zoom notify exception: ' . $tex->getMessage());
