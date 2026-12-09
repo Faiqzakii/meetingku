@@ -17,6 +17,7 @@
         $isOnlineOrHybrid = in_array($meeting['tipe'], ['Online', 'Hybrid'], true);
         $hasJoinUrl       = !empty($meeting['zoom_join_url']);
         $hasHostMeeting   = !empty($meeting['zoom_meeting_id']);
+        $bookingVersion = $canManage ? esc(\App\Models\MeetingModel::formVersion($meeting), 'attr') : '';
         $hasStartToken    = !empty($meeting['start_token']);
         $meetingNotEnded  = time() < strtotime($meeting['waktu_selesai']);
         $withinOneHour    = time() >= (strtotime($meeting['waktu_mulai']) - 3600);
@@ -97,13 +98,14 @@
                                             <i class="fas fa-share-alt" aria-hidden="true"></i> Copy Host Link
                                         </button>
                                     <?php endif; ?>
-                                    <?php if (!$hasJoinUrl && $isAdmin && !$hasHostMeeting): ?>
+                                    <?php if (!$hasJoinUrl && $isAdmin && !$hasHostMeeting && $meetingNotEnded): ?>
                                         <button type="button" data-zoom-action="send" data-id="<?= esc($meeting['id'], 'attr') ?>" role="menuitem">
-                                            <i class="fas fa-paper-plane" aria-hidden="true"></i> Buat &amp; kirim Zoom
+                                            <i class="fas fa-video" aria-hidden="true"></i> Buat Zoom
                                         </button>
                                     <?php endif; ?>
                                     <?php if ($isAdmin && $meetingNotEnded): ?>
                                         <button type="button" data-zoom-action="manual" data-id="<?= esc($meeting['id'], 'attr') ?>"
+                                                data-version="<?= $bookingVersion ?>"
                                                 data-current="<?= esc($meeting['zoom_join_url'] ?? '', 'attr') ?>" role="menuitem">
                                             <i class="fas fa-link" aria-hidden="true"></i> Link manual…
                                         </button>
@@ -120,16 +122,19 @@
 
                         <form action="<?= base_url('meeting/delete/' . $meeting['id']) ?>" method="POST" id="deleteForm-<?= esc($meeting['id']) ?>" style="display:none;">
                             <?= csrf_field() ?>
+                            <input type="hidden" name="booking_version" value="<?= $bookingVersion ?>">
                         </form>
                         <?php if ($canApprove): ?>
                             <form action="<?= base_url('meeting/status/' . $meeting['id']) ?>" method="POST" id="statusForm-<?= esc($meeting['id']) ?>" style="display:none;">
                                 <?= csrf_field() ?>
+                                <input type="hidden" name="booking_version" value="<?= $bookingVersion ?>">
                                 <input type="hidden" name="status" value="">
                             </form>
                         <?php endif; ?>
                         <?php if ($isOnlineOrHybrid && $meeting['status'] === 'approved' && $canOwnOrAdmin): ?>
                             <form action="<?= base_url('meeting/send-zoom/' . $meeting['id']) ?>" method="POST" id="zoomSend-<?= esc($meeting['id']) ?>" style="display:none;">
                                 <?= csrf_field() ?>
+                                <input type="hidden" name="booking_version" value="<?= $bookingVersion ?>">
                             </form>
                         <?php endif; ?>
                     <?php endif; ?>
@@ -246,6 +251,7 @@
         <div class="modal-content">
             <form id="manualZoomForm" method="POST" action="">
                 <?= csrf_field() ?>
+                <input type="hidden" name="booking_version">
                 <div class="modal-header">
                     <h5 class="modal-title" id="manualZoomTitle">Set link Zoom manual</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
@@ -340,7 +346,7 @@ document.addEventListener('DOMContentLoaded', function() {
             var action = zoomBtn.getAttribute('data-zoom-action');
             var zid = zoomBtn.getAttribute('data-id');
             if (action === 'send') {
-                if (confirm('Buat Zoom meeting dan kirim link ke pegawai?')) {
+                if (confirm('Buat sesi Zoom untuk meeting ini?')) {
                     document.getElementById('zoomSend-' + zid).submit();
                 }
             } else if (action === 'manual') {
@@ -348,6 +354,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (!modalEl) return;
                 var form = document.getElementById('manualZoomForm');
                 form.action = <?= json_encode(base_url('meeting/manual-zoom/')) ?> + zid;
+                form.elements.booking_version.value = zoomBtn.dataset.version;
                 document.getElementById('manualZoomUrl').value = zoomBtn.getAttribute('data-current') || '';
                 if (window.bootstrap) {
                     var m = bootstrap.Modal.getOrCreateInstance(modalEl); m.show();

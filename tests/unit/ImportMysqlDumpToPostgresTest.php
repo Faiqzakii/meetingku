@@ -1,8 +1,12 @@
 <?php
 
 use App\Commands\ImportMysqlDumpToPostgres;
+use App\Commands\WaQueueHold;
 use CodeIgniter\CLI\Commands;
+use CodeIgniter\Config\Factories;
 use CodeIgniter\Test\CIUnitTestCase;
+use CodeIgniter\Test\StreamFilterTrait;
+use Config\Database;
 use Psr\Log\NullLogger;
 
 /**
@@ -10,18 +14,211 @@ use Psr\Log\NullLogger;
  */
 final class ImportMysqlDumpToPostgresTest extends CIUnitTestCase
 {
+    use StreamFilterTrait;
+
     private function makeCommand(): ImportMysqlDumpToPostgres
     {
         return new ImportMysqlDumpToPostgres(new NullLogger(), new Commands(new NullLogger()));
     }
 
-    public function testDefaultTablesExcludeRemovedApiKeys(): void
+    public function testReplacementRequiresExplicitTablesAndVerifiedEmptyTables(): void
     {
-        $command = $this->makeCommand();
-        $property = new ReflectionProperty($command, 'defaultTables');
-        $property->setAccessible(true);
+        $this->withDump("INSERT INTO pegawai (id) VALUES (7);\n", function (string $file): void {
+            $command = $this->makeCommand();
+            $options = ['file' => $file, 'truncate' => null, 'dry-run' => null];
+            $this->assertSame(EXIT_ERROR, $command->run($options));
+            $this->assertStringContainsString('explicit --tables', $this->getStreamFilterBuffer());
+            $this->resetStreamFilterBuffer();
 
-        $this->assertSame(['pegawai', 'ruangan', 'meeting', 'wa_settings', 'wa_message_queue'], $property->getValue($command));
+            $options['tables'] = 'pegawai,ruangan';
+            $this->assertSame(EXIT_ERROR, $command->run($options));
+            $this->assertStringContainsString('No ruangan rows found', $this->getStreamFilterBuffer());
+            $this->assertSame(EXIT_ERROR, $command->run($options + ['empty-tables' => 'pegawai,ruangan']));
+            $this->assertSame(EXIT_SUCCESS, $command->run($options + ['empty-tables' => 'ruangan']));
+            $this->assertStringContainsString('ruangan: 0 rows', $this->getStreamFilterBuffer());
+        });
+    }
+
+    public function testRestorePlanPreservesEachInsertColumnListAndIgnoresRetiredApiKeys(): void
+    {
+        $this->withDump(<<<'SQL'
+            INSERT INTO wa_api_keys VALUES (42, 'discarded');
+            INSERT INTO pegawai (id, nama) VALUES (9, 'First');
+            INSERT INTO pegawai (nama, id) VALUES ('Second', 10);
+            SQL, function (string $file): void {
+            $plan = new ReflectionMethod($this->makeCommand(), 'planImport');
+            $this->assertSame([
+                'pegawai' => [
+                    ['columns' => ['id', 'nama'], 'rows' => [[9, 'First']]],
+                    ['columns' => ['nama', 'id'], 'rows' => [['Second', 10]]],
+                ],
+            ], $plan->invoke($this->makeCommand(), $file, ['pegawai'], [], false));
+        });
+    }
+
+    public function testRejectsTruncatedInsertEvenAfterValidRows(): void
+    {
+        $this->withDump("INSERT INTO pegawai (id) VALUES (9);\nINSERT INTO pegawai (id) VALUES (10", function (string $file): void {
+            $this->assertSame(EXIT_ERROR, $this->makeCommand()->run(['file' => $file, 'tables' => 'pegawai', 'dry-run' => null]));
+            $this->assertStringContainsString('ended while reading', $this->getStreamFilterBuffer());
+        });
+    }
+
+    public function testMeetingSnapshotCannotDiscardUnresolvedSourceZoomIntents(): void
+    {
+        $this->withDump(<<<'SQL'
+            INSERT INTO meeting (id) VALUES (9);
+            INSERT INTO zoom_operations (id, meeting_id) VALUES (42, 9);
+            SQL, function (string $file): void {
+            $this->assertSame(EXIT_ERROR, $this->makeCommand()->run(['file' => $file, 'tables' => 'meeting', 'dry-run' => null]));
+            $this->assertStringContainsString('Resolve the source operations', $this->getStreamFilterBuffer());
+        });
+    }
+
+    public function testRejectsReservationThatDoesNotReferenceItsRestoredSummary(): void
+    {
+        $this->withDump(<<<'SQL'
+            INSERT INTO wa_message_queue (id, message, summary_date) VALUES (9, 'Agenda', '2026-12-10'), (10, 'Non-summary', NULL);
+            INSERT INTO wa_daily_summary_runs (send_day, queue_id) VALUES ('2026-12-09', 10);
+            SQL, function (string $file): void {
+            $command = $this->makeCommand();
+            $options = ['file' => $file, 'dry-run' => null];
+            $this->assertSame(EXIT_ERROR, $command->run($options + ['tables' => 'wa_message_queue']));
+            $this->assertStringContainsString('wa_message_queue and wa_daily_summary_runs together', $this->getStreamFilterBuffer());
+            $this->resetStreamFilterBuffer();
+
+            $this->assertSame(EXIT_ERROR, $command->run($options + ['tables' => 'wa_message_queue,wa_daily_summary_runs']));
+            $this->assertStringContainsString('Invalid summary reservation', $this->getStreamFilterBuffer());
+        });
+    }
+
+    public function testReconstructsOnlyARealLegacySendDay(): void
+    {
+        $tables = ['wa_settings', 'wa_message_queue', 'wa_daily_summary_runs'];
+        $sql = <<<'SQL'
+            INSERT INTO wa_settings (`key`, value) VALUES ('wa_daily_summary_last_date', '%s');
+            INSERT INTO wa_message_queue (id, message) VALUES (9, '📋 Agenda kegiatan besok\nKamis, 10 Desember 2026');
+            SQL;
+        $plan = new ReflectionMethod($this->makeCommand(), 'planImport');
+        $this->withDump(sprintf($sql, '2026-12-09'), function (string $file) use ($plan, $tables): void {
+            $selected = $plan->invoke($this->makeCommand(), $file, $tables, [], true);
+            $this->assertSame([['columns' => ['send_day', 'queue_id'], 'rows' => [['2026-12-09', 0]]]],
+                $selected['wa_daily_summary_runs']);
+        });
+        $this->withDump(sprintf($sql, '2026-02-29'), function (string $file) use ($plan, $tables): void {
+            $this->expectExceptionMessage('The legacy daily summary marker is invalid');
+            $plan->invoke($this->makeCommand(), $file, $tables, [], true);
+        });
+    }
+
+    private function withDump(string $sql, callable $exercise): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'mysql-restore-');
+        $this->assertNotFalse($file);
+        try {
+            $this->assertSame(strlen($sql), file_put_contents($file, $sql));
+            $exercise($file);
+        } finally {
+            unlink($file);
+        }
+    }
+
+    public function testLocalPostgresRestoreUsesOnlyTheConfiguredSchemaAndHoldsReplay(): void
+    {
+        $name = getenv('MEETINGKU_TEST_PG_DATABASE');
+        $user = getenv('MEETINGKU_TEST_PG_USER');
+        if (!extension_loaded('pdo_pgsql') || !$name || !$user) {
+            $this->markTestSkipped('Set MEETINGKU_TEST_PG_DATABASE and MEETINGKU_TEST_PG_USER to use a loopback PostgreSQL fixture.');
+        }
+
+        $this->assertDoesNotMatchRegularExpression('/[;\x00]/', $name);
+        $port = (int) (getenv('MEETINGKU_TEST_PG_PORT') ?: 5432);
+        $password = (string) getenv('MEETINGKU_TEST_PG_PASSWORD');
+        $pdo = new PDO("pgsql:host=127.0.0.1;port={$port};dbname={$name}", $user, $password, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $schema = 'restore_' . bin2hex(random_bytes(6));
+        $shadow = $schema . '_shadow';
+        $pdo->exec("CREATE SCHEMA {$schema}");
+        try {
+            $pdo->exec("CREATE SCHEMA {$shadow}");
+            $pdo->exec("CREATE TABLE {$shadow}.fixture_pegawai (id BIGSERIAL PRIMARY KEY, aktif TEXT)");
+            $pdo->exec("INSERT INTO {$shadow}.fixture_pegawai (aktif) VALUES ('untouched')");
+            $pdo->exec("CREATE TABLE {$schema}.fixture_pegawai (id BIGSERIAL PRIMARY KEY, aktif BOOLEAN)");
+            $pdo->exec("CREATE TABLE {$schema}.fixture_ruangan (id BIGSERIAL PRIMARY KEY)");
+            $pdo->exec("INSERT INTO {$schema}.fixture_ruangan DEFAULT VALUES");
+            $pdo->exec("CREATE TABLE {$schema}.fixture_wa_message_queue (id BIGSERIAL PRIMARY KEY, message TEXT, status TEXT,
+                claim_token TEXT, last_error TEXT, summary_date DATE, meta_pegawai_id BIGINT, meta_revision VARCHAR(64))");
+            $pdo->exec("CREATE TABLE {$schema}.fixture_wa_daily_summary_runs (send_day DATE PRIMARY KEY, queue_id BIGINT)");
+
+            $config = new class extends Database {
+                public array $restoreFixture;
+            };
+            $config->restoreFixture = [
+                'hostname' => '127.0.0.1', 'port' => $port, 'database' => $name, 'username' => $user, 'password' => $password,
+                'DBDriver' => 'Postgre', 'DBPrefix' => 'fixture_', 'schema' => $schema,
+            ];
+            Factories::injectMock('config', Database::class, $config);
+            $command = $this->makeCommand();
+            $options = ['group' => 'restoreFixture', 'truncate' => null];
+            $this->withDump(<<<'SQL'
+                INSERT INTO pegawai (id, aktif) VALUES (20, 1);
+                INSERT INTO pegawai (aktif, id) VALUES (0, 21);
+                INSERT INTO wa_message_queue (id, message, status, claim_token, last_error, summary_date) VALUES
+                    (30, '📋 Agenda kegiatan besok\nKamis, 10 Desember 2026', 'pending', NULL, NULL, NULL),
+                    (31, 'Regular message', 'processing', 'active-claim', 'network error', NULL),
+                    (32, 'Sent message', 'sent', NULL, NULL, NULL);
+                INSERT INTO wa_daily_summary_runs (send_day, queue_id) VALUES ('2026-12-09', 30);
+                SQL, function (string $file) use ($command, $options): void {
+                $this->assertSame(EXIT_SUCCESS, $command->run($options + [
+                    'file' => $file,
+                    'tables' => 'pegawai,ruangan,wa_message_queue,wa_daily_summary_runs',
+                    'empty-tables' => 'ruangan',
+                ]), $this->getStreamFilterBuffer());
+                $this->assertStringContainsString('Imported 6 rows', $this->getStreamFilterBuffer());
+                $this->assertStringContainsString('Held 2 WhatsApp queue rows', $this->getStreamFilterBuffer());
+            });
+            $this->assertSame(['20:true', '21:false'], $pdo->query("SELECT id || ':' || aktif::text FROM {$schema}.fixture_pegawai ORDER BY id")->fetchAll(PDO::FETCH_COLUMN));
+            $this->assertSame('untouched', $pdo->query("SELECT aktif FROM {$shadow}.fixture_pegawai")->fetchColumn());
+            $this->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM {$schema}.fixture_ruangan")->fetchColumn());
+            $this->assertSame(['needs_review', 'needs_review', 'sent'], $pdo->query("SELECT status FROM {$schema}.fixture_wa_message_queue ORDER BY id")->fetchAll(PDO::FETCH_COLUMN));
+            $this->assertSame(WaQueueHold::PROCESSING_REASON . "\nPrevious error: network error",
+                $pdo->query("SELECT last_error FROM {$schema}.fixture_wa_message_queue WHERE id = 31")->fetchColumn());
+            $this->assertNull($pdo->query("SELECT claim_token FROM {$schema}.fixture_wa_message_queue WHERE id = 31")->fetchColumn());
+            $this->assertSame(30, (int) $pdo->query("SELECT queue_id FROM {$schema}.fixture_wa_daily_summary_runs")->fetchColumn());
+
+            $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (1, 1), (1, 0);\n", function (string $file) use ($command, $options): void {
+                $this->assertSame(EXIT_ERROR, $command->run($options + ['file' => $file, 'tables' => 'pegawai']));
+            });
+            $this->assertSame(2, (int) $pdo->query("SELECT COUNT(*) FROM {$schema}.fixture_pegawai")->fetchColumn());
+
+            $pdo->exec("CREATE TABLE {$schema}.untouched_child (id BIGINT REFERENCES {$schema}.fixture_pegawai(id))");
+            $pdo->exec("INSERT INTO {$schema}.untouched_child VALUES (20)");
+            $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (99, 1);\n", function (string $file) use ($command, $options): void {
+                $this->assertSame(EXIT_ERROR, $command->run($options + ['file' => $file, 'tables' => 'pegawai']));
+            });
+            $this->assertSame(20, (int) $pdo->query("SELECT id FROM {$schema}.untouched_child")->fetchColumn());
+            $this->assertSame(22, (int) $pdo->query("INSERT INTO {$schema}.fixture_pegawai DEFAULT VALUES RETURNING id")->fetchColumn());
+            $this->assertSame(2, (int) $pdo->query("INSERT INTO {$shadow}.fixture_pegawai DEFAULT VALUES RETURNING id")->fetchColumn());
+
+            $pdo->exec("CREATE TABLE {$schema}.fixture_meeting (id BIGSERIAL PRIMARY KEY)");
+            $pdo->exec("INSERT INTO {$schema}.fixture_meeting (id) VALUES (9)");
+            $pdo->exec("CREATE TABLE {$schema}.fixture_zoom_operations (meeting_id BIGINT)");
+            $pdo->exec("CREATE TABLE {$shadow}.fixture_zoom_operations (meeting_id BIGINT)");
+            $pdo->exec("INSERT INTO {$schema}.fixture_zoom_operations VALUES (9)");
+            $pdo->exec("INSERT INTO {$shadow}.fixture_zoom_operations VALUES (9)");
+            $this->withDump("INSERT INTO meeting (id) VALUES (10);\n", function (string $file) use ($command, $options, $pdo, $schema): void {
+                $params = $options + ['file' => $file, 'tables' => 'meeting'];
+                $this->resetStreamFilterBuffer();
+                $this->assertSame(EXIT_ERROR, $command->run($params));
+                $this->assertStringContainsString('Resolve the target Zoom operations', $this->getStreamFilterBuffer());
+                $this->assertSame(9, (int) $pdo->query("SELECT id FROM {$schema}.fixture_meeting")->fetchColumn());
+                $pdo->exec("DROP TABLE {$schema}.fixture_zoom_operations");
+                $this->assertSame(EXIT_SUCCESS, $command->run($params), $this->getStreamFilterBuffer());
+                $this->assertSame(10, (int) $pdo->query("SELECT id FROM {$schema}.fixture_meeting")->fetchColumn());
+            });
+        } finally {
+            $pdo->exec("DROP SCHEMA IF EXISTS {$shadow} CASCADE");
+            $pdo->exec("DROP SCHEMA {$schema} CASCADE");
+        }
     }
 
     public function testParseInsertStatementRemovesLegacyQueueKeyWithoutChangingHistory(): void

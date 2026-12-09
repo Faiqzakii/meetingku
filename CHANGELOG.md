@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Share neutral button styles across the app, login, and print preview, with consistent filter states and touch targets.
 - Use the shared table styles for the WhatsApp queue, enable keyboard scrolling in wide data tables, and show a no-results message when employee search matches nothing.
 - Cancel unsent WhatsApp notifications when a meeting is deleted and refresh each queued agenda immediately before sending. Run the notification migration before restarting the worker.
+- Refresh H-2 notifications after booking edits, reject obsolete or misdirected messages, and hold unresolved deliveries after restore.
+- Reject stale edits and expired employee sessions. Check room availability and include overnight bookings in daily agendas.
+- Track incomplete Zoom operations for reconciliation, and distinguish queued notifications from confirmed sends.
 
 ### Changed — GOWA provider (2026-11-06)
 - Replaced the WAHA adapter with external GOWA at `https://gowa.kaltarastats.id`, using case-sensitive device ID `Meetingku` through `X-Device-Id` on status and send requests. Device management/pairing remains in the external dashboard.

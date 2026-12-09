@@ -46,6 +46,10 @@ $backUrl = $loggedIn
         <?php else: ?>
             <ul class="stack" style="margin:0;padding:0;list-style:none;">
                 <?php foreach ($meetings as $meeting): ?>
+                    <?php
+                    $start = new DateTimeImmutable($meeting['waktu_mulai']);
+                    $end = new DateTimeImmutable($meeting['waktu_selesai']);
+                    ?>
                     <li style="border:1px solid var(--border);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-start;">
                         <div style="min-width:0;flex:1;">
                             <h3 class="clamp-1" style="font-size:.95rem;font-weight:700;color:var(--ink);margin:0 0 4px;" title="<?= esc($meeting['nama_keg'], 'attr') ?>">
@@ -53,7 +57,9 @@ $backUrl = $loggedIn
                             </h3>
                             <p class="clamp-1" style="margin:0;color:var(--body);font-size:.8125rem;">
                                 <i class="fas fa-clock" aria-hidden="true" style="color:var(--mute);"></i>
-                                <?= date('H:i', strtotime($meeting['waktu_mulai'])) ?> – <?= date('H:i', strtotime($meeting['waktu_selesai'])) ?>
+                                <?= $start->format($start->format('Y-m-d') === $date ? 'H:i' : 'd/m H:i') ?>
+                                –
+                                <?= $end->format($end->format('Y-m-d') === $date ? 'H:i' : 'd/m H:i') ?>
                                 <?php if ($loggedIn): ?>
                                     · <i class="fas fa-user" aria-hidden="true" style="color:var(--mute);margin-left:6px;"></i>
                                     <?= esc($meeting['nama_pegawai'] ?? '—') ?>

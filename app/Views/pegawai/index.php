@@ -97,7 +97,7 @@
                                             </button>
                                         </div>
                                     </div>
-                                    <form action="<?= base_url('pegawai/delete/' . $p['id']) ?>" method="POST" id="deleteForm-<?= esc($p['id']) ?>" style="display:none;">
+                                    <form action="<?= base_url('pegawai/delete/' . $p['id']) ?>" method="POST" id="deleteForm-<?= esc($p['id']) ?>" hidden>
                                         <?= csrf_field() ?>
                                     </form>
                                 </td>
@@ -161,9 +161,9 @@
                         <div class="field">
                             <label class="field-label" for="add_username">Username</label>
                             <input class="input" type="text" id="add_username" name="username" placeholder="Untuk login" required
-                                   minlength="3" maxlength="50"
+                                   minlength="3" maxlength="25"
                                    data-rule-label="Username"
-                                   data-rule-min="3" data-rule-max="50">
+                                   data-rule-min="3" data-rule-max="25">
                         </div>
                         <div class="field">
                             <label class="field-label" for="add_password">Password</label>

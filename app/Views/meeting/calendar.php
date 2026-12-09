@@ -500,20 +500,23 @@
                 <div id="eventAdminActions" class="hidden flex items-center gap-2 flex-wrap">
                     <form id="approveForm" method="POST" class="inline-block">
                         <?= csrf_field() ?>
+                        <input type="hidden" name="booking_version">
                         <input type="hidden" name="status" value="approved">
                         <button type="submit" class="btn btn-secondary btn-sm">
                             <i class="fas fa-check"></i> Setujui
                         </button>
                     </form>
 
-                    <form id="sendZoomForm" method="POST" class="inline-block hidden" onsubmit="return confirm('Buat Zoom meeting dan kirim link ke pegawai?');">
+                    <form id="sendZoomForm" method="POST" class="inline-block hidden" onsubmit="return confirm('Buat sesi Zoom untuk meeting ini?');">
                         <?= csrf_field() ?>
+                        <input type="hidden" name="booking_version">
                         <button type="submit" class="btn btn-secondary btn-sm">
-                            <i class="fas fa-video" aria-hidden="true"></i> Kirim Zoom
+                            <i class="fas fa-video" aria-hidden="true"></i> Buat Zoom
                         </button>
                     </form>
                     <form id="manualZoomForm" method="POST" class="hidden field">
                         <?= csrf_field() ?>
+                        <input type="hidden" name="booking_version">
                         <label class="field-label" for="manualZoomInput">URL Zoom</label>
                         <div class="zoom-link-row">
                             <input id="manualZoomInput" type="url" name="zoom_join_url" placeholder="https://us02web.zoom.us/j/..." class="input" required>
@@ -530,6 +533,7 @@
                     </a>
                     <form id="deleteForm" method="POST" class="inline-block hidden" onsubmit="return confirm('Apakah Anda yakin ingin menghapus meeting ini?');">
                         <?= csrf_field() ?>
+                        <input type="hidden" name="booking_version">
                         <button type="submit" class="btn btn-secondary btn-sm">
                             <i class="fas fa-trash-alt"></i> Hapus
                         </button>
@@ -771,6 +775,9 @@ document.addEventListener('DOMContentLoaded', function() {
                 var sendZoomForm = document.getElementById('sendZoomForm');
                 var manualZoomForm = document.getElementById('manualZoomForm');
                 var manualZoomInput = document.getElementById('manualZoomInput');
+                for (var form of [approveForm, sendZoomForm, manualZoomForm]) {
+                    form.elements.booking_version.value = props.bookingVersion || '';
+                }
                 var showContainer = false;
 
                 // Show approve/reject only for pending
@@ -783,7 +790,6 @@ document.addEventListener('DOMContentLoaded', function() {
                     approveForm.classList.add('hidden');
                 }
 
-                // Show "Kirim Zoom" only for approved + Online/Hybrid + no zoom yet
                 if (sendZoomForm) {
                     var isOnlineOrHybrid = props.tipe === 'Online' || props.tipe === 'Hybrid';
                     var hasHostMeeting = props.hasZoomMeeting;
@@ -819,6 +825,7 @@ document.addEventListener('DOMContentLoaded', function() {
             if (ownerActions) {
                 var editMeetingLink = document.getElementById('editMeetingLink');
                 var deleteForm = document.getElementById('deleteForm');
+                deleteForm.elements.booking_version.value = props.bookingVersion || '';
                 
                 editMeetingLink.classList.add('hidden');
                 deleteForm.classList.add('hidden');

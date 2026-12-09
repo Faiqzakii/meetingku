@@ -10,6 +10,9 @@ use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use Tests\Support\Libraries\PegawaiTestDatabase;
 
 /**
  * @internal
@@ -58,6 +61,48 @@ final class PegawaiControllerImportTest extends CIUnitTestCase
             "Berhasil import 2 data pegawai. Gagal import 3 data.\nError: Baris 5: Username sudah digunakan"
             . "\nBaris 6: Gunakan nilai biasa, bukan rumus atau nilai error Excel."
             . "\nBaris 7: NIP harus diisi sebagai teks agar 18 digitnya tetap utuh.",
+            session()->getFlashdata('warning')
+        );
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testImportsRolesAndContinuesAfterValidationAndDatabaseConstraintFailures(): void
+    {
+        if (!extension_loaded('sqlite3')) {
+            $this->markTestSkipped('SQLite3 is required for employee import persistence tests.');
+        }
+
+        $this->mockSession();
+        $db = PegawaiTestDatabase::create();
+        $db->query(<<<'SQL'
+            CREATE TRIGGER reject_import_row BEFORE INSERT ON pegawai
+            WHEN NEW.username = 'check-rejected'
+            BEGIN SELECT RAISE(ABORT, 'CHECK constraint failed'); END
+            SQL);
+
+        $book = new Spreadsheet();
+        $sheet = $book->getActiveSheet();
+        $usernames = [2 => 'baru-admin', 3 => str_repeat('x', 26), 4 => 'hp-panjang', 5 => 'check-rejected', 6 => 'baru-pegawai'];
+        foreach ($usernames as $row => $username) {
+            $this->addEmployee($sheet, $row, $username);
+            $sheet->setCellValueExplicit("B$row", sprintf('%018d', $row), DataType::TYPE_STRING);
+        }
+        $sheet->setCellValue('F2', 'Ya');
+        $sheet->setCellValueExplicit('C4', str_repeat('1', 21), DataType::TYPE_STRING);
+        $sheet->setCellValue('F6', 'Tidak');
+
+        $this->import(new PegawaiModel($db), $this->workbookUpload($book));
+
+        $employees = $db->table('pegawai')->select('username, is_admin')->orderBy('id')->get()->getResultArray();
+        $this->assertSame([
+            ['username' => 'baru-admin', 'is_admin' => 1],
+            ['username' => 'baru-pegawai', 'is_admin' => 0],
+        ], $employees);
+        $this->assertSame(
+            "Berhasil import 2 data pegawai. Gagal import 3 data.\nError: Baris 3: Username maksimal 25 karakter"
+            . "\nBaris 4: Nomor HP maksimal 20 karakter"
+            . "\nBaris 5: Data pegawai tidak dapat disimpan.",
             session()->getFlashdata('warning')
         );
     }

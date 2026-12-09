@@ -6,6 +6,7 @@ use CodeIgniter\CLI\BaseCommand;
 use CodeIgniter\CLI\CLI;
 use Config\Database as DatabaseConfig;
 use PDO;
+use RuntimeException;
 use Throwable;
 
 class ImportMysqlDumpToPostgres extends BaseCommand
@@ -14,14 +15,16 @@ class ImportMysqlDumpToPostgres extends BaseCommand
     protected $name = 'db:import-mysql-dump';
     protected $description = 'Import MeetingKu data-only MySQL dump INSERT rows into the configured PostgreSQL database.';
 
-    protected $usage = 'db:import-mysql-dump --file /path/mysql-data.sql [--group default] [--truncate] [--dry-run]';
+    protected $usage = 'db:import-mysql-dump --file mysql-data.sql [--group default] [--tables a,b] [--empty-tables a,b] [--legacy-summary-runs] [--truncate] [--dry-run]';
 
     protected $options = [
-        '--file' => 'MySQL dump file containing INSERT statements.',
+        '--file' => 'MySQL data dump with complete INSERT column lists (mysqldump --complete-insert).',
         '--group' => 'Target database group from app/Config/Database.php and .env. Default: current defaultGroup.',
-        '--tables' => 'Comma-separated table allowlist. Default: MeetingKu core tables.',
-        '--truncate' => 'TRUNCATE target tables before import. Destructive.',
-        '--dry-run' => 'Parse/count only, no database writes.',
+        '--tables' => 'Comma-separated table set. Required with --truncate; otherwise defaults to all supported tables.',
+        '--empty-tables' => 'Selected tables verified empty on the source snapshot; INSERT absence alone is not evidence.',
+        '--legacy-summary-runs' => 'Reconstruct a missing pre-reservation table from the validated legacy summary marker.',
+        '--truncate' => 'Replace exactly the explicitly selected tables. No cascade. Stop all writers first.',
+        '--dry-run' => 'Validate the dump and table set only; do not connect to PostgreSQL.',
     ];
 
     /** @var list<string> */
@@ -31,128 +34,335 @@ class ImportMysqlDumpToPostgres extends BaseCommand
         'meeting',
         'wa_settings',
         'wa_message_queue',
+        'wa_daily_summary_runs',
     ];
 
-    public function run(array $params)
+    private const QUEUE = 'wa_message_queue';
+    private const RUNS = 'wa_daily_summary_runs';
+    private const SETTINGS = 'wa_settings';
+    private const MEETING = 'meeting';
+    private const ZOOM_OPERATIONS = 'zoom_operations';
+    private const LEGACY_MARKER = 'wa_daily_summary_last_date';
+
+    public function run(array $params): int
     {
-        $dumpFile = (string) (CLI::getOption('file') ?? '');
-        if ($dumpFile === '' || ! is_file($dumpFile) || ! is_readable($dumpFile)) {
+        $dumpFile = $params['file'] ?? '';
+        if (!is_string($dumpFile) || !is_file($dumpFile) || !is_readable($dumpFile)) {
             CLI::error('Dump file is required and must be readable. Use --file /path/mysql-data.sql');
+
             return EXIT_ERROR;
         }
 
-        $tables = CLI::getOption('tables')
-            ? array_values(array_filter(array_map('trim', explode(',', (string) CLI::getOption('tables')))))
-            : $this->defaultTables;
-
-        $dryRun = CLI::getOption('dry-run') !== null;
-        $truncate = CLI::getOption('truncate') !== null;
-
-        $rowsByTable = [];
-        $columnsByTable = [];
-        $allowedTables = array_fill_keys($tables, true);
-
-        foreach ($this->readInsertStatements($dumpFile) as $statement) {
-            $parsed = $this->parseInsertStatement($statement);
-            if ($parsed === null || ! isset($allowedTables[$parsed['table']])) {
-                continue;
-            }
-
-            $columnsByTable[$parsed['table']] = $parsed['columns'];
-            foreach ($parsed['rows'] as $row) {
-                $rowsByTable[$parsed['table']][] = $row;
-            }
-        }
-
-        $totalRows = array_sum(array_map('count', $rowsByTable));
-        if ($totalRows === 0) {
-            CLI::error('No importable INSERT rows found for tables: ' . implode(', ', $tables));
-            return EXIT_ERROR;
-        }
-
-        foreach ($tables as $table) {
-            CLI::write($table . ': ' . count($rowsByTable[$table] ?? []) . ' rows');
-        }
-
-        if ($dryRun) {
-            CLI::write('Dry run OK. No database writes performed.', 'green');
-            return EXIT_SUCCESS;
-        }
-
-        $group = (string) (CLI::getOption('group') ?? config(DatabaseConfig::class)->defaultGroup);
-        $target = $this->getDatabaseGroupConfig($group);
-        if (($target['DBDriver'] ?? '') !== 'Postgre') {
-            CLI::error("Target database group '{$group}' is not Postgre. Set database.{$group}.DBDriver = Postgre in .env.");
-            return EXIT_ERROR;
-        }
-
-        $pdo = $this->createPostgresPdo($target);
-        $columnTypes = $this->loadColumnTypes($pdo, array_keys($rowsByTable));
-
-        // Coerce row values based on real PG column types.
-        foreach ($rowsByTable as $table => $rows) {
-            $columns = $columnsByTable[$table];
-            $types = $columnTypes[$table] ?? [];
-            foreach ($rows as $rowIndex => $row) {
-                $rowsByTable[$table][$rowIndex] = $this->normalizeRow($columns, $row, $types);
-            }
-        }
-
-        $this->trySetReplicationRole($pdo, 'replica');
-        $pdo->beginTransaction();
-
+        $pdo = null;
         try {
-
-            if ($truncate) {
-                $truncateTables = array_values(array_filter($tables, static fn (string $table): bool => isset($rowsByTable[$table])));
-                if ($truncateTables !== []) {
-                    $pdo->exec('TRUNCATE TABLE ' . implode(', ', array_map($this->quoteIdent(...), $truncateTables)) . ' RESTART IDENTITY CASCADE');
+            $truncate = array_key_exists('truncate', $params);
+            if ($truncate && !array_key_exists('tables', $params)) {
+                throw new RuntimeException('--truncate requires an explicit --tables set.');
+            }
+            $tables = array_key_exists('tables', $params)
+                ? $this->parseTableOption($params['tables'], '--tables', $this->defaultTables)
+                : $this->defaultTables;
+            $emptyTables = array_key_exists('empty-tables', $params)
+                ? $this->parseTableOption($params['empty-tables'], '--empty-tables', $tables)
+                : [];
+            $batches = $this->planImport($dumpFile, $tables, $emptyTables, array_key_exists('legacy-summary-runs', $params));
+            $total = 0;
+            foreach ($batches as $table => $statements) {
+                $count = 0;
+                foreach ($statements as $statement) {
+                    $count += count($statement['rows']);
                 }
+                $total += $count;
+                CLI::write("{$table}: {$count} rows");
+            }
+            if (array_key_exists('dry-run', $params)) {
+                CLI::write('Dump validated. PostgreSQL target was not checked.', 'green');
+
+                return EXIT_SUCCESS;
             }
 
-            foreach ($tables as $table) {
-                $rows = $rowsByTable[$table] ?? [];
-                if ($rows === []) {
-                    continue;
-                }
-
-                $this->importRows($pdo, $table, $columnsByTable[$table], $rows);
-                $this->resetSequence($pdo, $table, 'id');
+            $database = config(DatabaseConfig::class);
+            $group = array_key_exists('group', $params) ? $params['group'] : $database->defaultGroup;
+            $target = is_string($group) ? ($database->{$group} ?? null) : null;
+            if (!is_array($target) || ($target['DBDriver'] ?? '') !== 'Postgre') {
+                throw new RuntimeException('Choose a configured Postgre database group with --group.');
             }
-
-            $pdo->commit();
-            $this->trySetReplicationRole($pdo, 'origin');
+            $schema = $target['schema'] ?? '';
+            if (!is_string($schema) || $schema === '' || $schema === '$user') {
+                throw new RuntimeException('Set the database group schema to a concrete PostgreSQL schema name.');
+            }
+            $pdo = $this->createPostgresPdo($target);
+            if ($pdo->query('SELECT pg_catalog.current_database()')->fetchColumn() !== $target['database']) {
+                throw new RuntimeException('Connected PostgreSQL database does not match the configured target.');
+            }
+            [$inserted, $held] = $this->restore($pdo, $schema, (string) ($target['DBPrefix'] ?? ''), $batches, $total, $truncate);
         } catch (Throwable $e) {
-            if ($pdo->inTransaction()) {
+            if ($pdo !== null && $pdo->inTransaction()) {
                 $pdo->rollBack();
             }
-
-            $this->trySetReplicationRole($pdo, 'origin');
             CLI::error($e->getMessage());
+
             return EXIT_ERROR;
         }
 
-        CLI::write("Import complete: {$totalRows} rows into database group '{$group}'.", 'green');
+        CLI::write("Imported {$inserted} rows into database group '{$group}', schema '{$schema}'.", 'green');
+        if ($held > 0) {
+            CLI::write("Held {$held} WhatsApp queue rows. Review them with wa:queue-reconcile before requeueing.");
+        }
+
         return EXIT_SUCCESS;
     }
 
-    /** @return array<string, mixed> */
-    private function getDatabaseGroupConfig(string $group): array
+    /**
+     * @param list<string> $allowed
+     * @return list<string>
+     */
+    private function parseTableOption(mixed $value, string $option, array $allowed): array
     {
-        $databaseConfig = config(DatabaseConfig::class);
-        $config = $databaseConfig->{$group} ?? null;
+        $tables = is_string($value) ? array_map('trim', explode(',', $value)) : [''];
+        if (array_diff($tables, $allowed) !== [] || count(array_unique($tables)) !== count($tables)) {
+            throw new RuntimeException("{$option} must name distinct tables from: " . implode(', ', $allowed));
+        }
 
-        return is_array($config) ? $config : [];
+        return $tables;
+    }
+
+    /**
+     * @param list<string> $tables
+     * @param list<string> $emptyTables
+     * @return array<string, list<array{columns: list<string>, rows: list<list<mixed>>}>>
+     */
+    private function planImport(string $file, array $tables, array $emptyTables, bool $legacyRuns): array
+    {
+        $selected = array_fill_keys(array_intersect($this->defaultTables, $tables), []);
+        $queueSelected = isset($selected[self::QUEUE]);
+        if ($queueSelected !== isset($selected[self::RUNS])) {
+            throw new RuntimeException('Import wa_message_queue and wa_daily_summary_runs together.');
+        }
+        if ($legacyRuns && (!$queueSelected || !isset($selected[self::SETTINGS]) || in_array(self::RUNS, $emptyTables, true))) {
+            throw new RuntimeException('--legacy-summary-runs requires queue, reservations, and settings; do not declare the reservations empty.');
+        }
+
+        foreach ($this->readInsertStatements($file) as $sql) {
+            if (preg_match('/\A\s*INSERT\s+INTO\s+(?:`([a-zA-Z0-9_]+)`|([a-zA-Z0-9_]+))(?=\s|\()/i', $sql, $matches, PREG_UNMATCHED_AS_NULL)) {
+                $dumpTable = $matches[1] ?? $matches[2];
+                if (strcasecmp($dumpTable, self::ZOOM_OPERATIONS) === 0 && isset($selected[self::MEETING])) {
+                    throw new RuntimeException('The dump contains unresolved Zoom operations. Resolve the source operations before taking a meeting snapshot.');
+                }
+                if (!isset($selected[$dumpTable])) {
+                    continue;
+                }
+            }
+            $statement = $this->parseInsertStatement($sql);
+            if ($statement === null) {
+                throw new RuntimeException('Unsupported INSERT syntax; generate the dump with --complete-insert and without --insert-ignore or --replace.');
+            }
+            $table = $statement['table'];
+            unset($statement['table']);
+            $selected[$table][] = $statement;
+        }
+
+        foreach ($selected as $table => $statements) {
+            $declaredEmpty = in_array($table, $emptyTables, true);
+            if ($statements !== [] && ($declaredEmpty || ($table === self::RUNS && $legacyRuns))) {
+                throw new RuntimeException("Dump contains {$table} rows contrary to the selected restore options.");
+            }
+            if ($statements === [] && !$declaredEmpty && !($table === self::RUNS && $legacyRuns)) {
+                throw new RuntimeException("No {$table} rows found. Use --empty-tables only after verifying the source table was empty.");
+            }
+        }
+        if ($queueSelected) {
+            if ($legacyRuns) {
+                $selected[self::RUNS] = $this->legacySummaryRuns($selected[self::SETTINGS], $selected[self::QUEUE]);
+            }
+            $this->validateSummaryRuns($selected[self::QUEUE], $selected[self::RUNS]);
+        }
+
+        return $selected;
+    }
+
+    private function legacySummaryRuns(array $settings, array $queue): array
+    {
+        $day = null;
+        foreach ($settings as $batch) {
+            foreach ($batch['rows'] as $row) {
+                $fields = array_combine($batch['columns'], $row);
+                if (($fields['key'] ?? null) !== self::LEGACY_MARKER) {
+                    continue;
+                }
+                if ($day !== null || !$this->isDate($fields['value'] ?? null)) {
+                    throw new RuntimeException('The legacy daily summary marker is invalid or duplicated.');
+                }
+                $day = $fields['value'];
+            }
+        }
+
+        foreach ($queue as $batch) {
+            if (array_intersect(['claim_token', 'summary_date', 'meta_revision', 'meta_pegawai_id'], $batch['columns']) !== []) {
+                throw new RuntimeException('This queue dump is not from before summary reservations; restore its original reservations.');
+            }
+            foreach ($batch['rows'] as $row) {
+                $fields = array_combine($batch['columns'], $row);
+                if ($this->isSummary($fields) && $day === null) {
+                    throw new RuntimeException('Legacy summaries are present without a validated send-day marker.');
+                }
+            }
+        }
+
+        return $day === null ? [] : [['columns' => ['send_day', 'queue_id'], 'rows' => [[$day, 0]]]];
+    }
+
+    private function validateSummaryRuns(array $queue, array $runs): void
+    {
+        $summaryIds = [];
+        foreach ($queue as $batch) {
+            foreach ($batch['rows'] as $row) {
+                $fields = array_combine($batch['columns'], $row);
+                if (!$this->isSummary($fields)) {
+                    continue;
+                }
+                $id = filter_var($fields['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                if ($id === false) {
+                    throw new RuntimeException('A summary row is missing its original queue ID.');
+                }
+                $summaryIds[$id] = true;
+            }
+        }
+        if ($summaryIds !== [] && $runs === []) {
+            throw new RuntimeException('The dump contains daily summaries but has no summary reservations.');
+        }
+
+        $sendDays = [];
+        foreach ($runs as $batch) {
+            foreach ($batch['rows'] as $row) {
+                $fields = array_combine($batch['columns'], $row);
+                $day = $fields['send_day'] ?? null;
+                $id = filter_var($fields['queue_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                if (!$this->isDate($day) || isset($sendDays[$day]) || $id === false || ($id !== 0 && !isset($summaryIds[$id]))) {
+                    throw new RuntimeException('Invalid summary reservation: expected a unique send day with its restored summary queue ID or the legacy ID 0.');
+                }
+                $sendDays[$day] = true;
+                unset($summaryIds[$id]);
+            }
+        }
+    }
+
+    private function isDate(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/', $value, $parts)
+            && checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1]);
+    }
+
+    private function isSummary(array $fields): bool
+    {
+        return in_array($fields['meta_kind'] ?? null, ['daily_summary_auto', 'daily_summary_manual'], true)
+            || !empty($fields['summary_date'])
+            || preg_match('/\A📋 Agenda kegiatan(?: besok| hari ini)?\r?(?:\n|\z)/u', (string) ($fields['message'] ?? ''));
+    }
+
+    /**
+     * @param array<string, list<array{columns: list<string>, rows: list<list<mixed>>}>> $batches
+     * @return array{int, int} Inserted and held row counts
+     */
+    private function restore(PDO $pdo, string $schema, string $prefix, array $batches, int $expected, bool $truncate): array
+    {
+        $qualified = [];
+        $quotedSchema = $this->quoteIdent($schema);
+        foreach (array_keys($batches) as $table) {
+            $qualified[$table] = $quotedSchema . '.' . $this->quoteIdent($prefix . $table);
+        }
+        $tableList = 'ONLY ' . implode(', ONLY ', $qualified);
+        $pdo->beginTransaction();
+        $pdo->exec('SET LOCAL search_path = pg_catalog');
+        $pdo->exec('SET LOCAL row_security = off');
+        $pdo->exec("LOCK TABLE {$tableList} IN ACCESS EXCLUSIVE MODE");
+        if ($truncate && isset($qualified[self::MEETING])) {
+            $journal = $quotedSchema . '.' . $this->quoteIdent($prefix . self::ZOOM_OPERATIONS);
+            $lookup = $pdo->prepare('SELECT 1 WHERE pg_catalog.to_regclass(?) IS NOT NULL');
+            $lookup->execute([$journal]);
+            if ($lookup->fetchColumn() !== false) {
+                $pdo->exec("LOCK TABLE ONLY {$journal} IN SHARE MODE");
+                if ($pdo->query("SELECT 1 FROM ONLY {$journal} LIMIT 1")->fetchColumn() !== false) {
+                    throw new RuntimeException('Resolve the target Zoom operations before replacing meetings.');
+                }
+            }
+        }
+        $types = $this->loadColumnTypes($pdo, $schema, array_map(static fn (string $table): string => $prefix . $table, array_keys($batches)));
+        foreach ($batches as $table => $statements) {
+            $columns = $types[$prefix . $table] ?? [];
+            if ($columns === []) {
+                throw new RuntimeException("{$qualified[$table]} is not a visible ordinary table.");
+            }
+            $required = match ($table) {
+                self::QUEUE => ['id', 'status', 'claim_token', 'last_error', 'summary_date', 'meta_pegawai_id', 'meta_revision'],
+                self::RUNS => ['send_day', 'queue_id'],
+                default => [],
+            };
+            if (array_diff($required, array_keys($columns)) !== []) {
+                throw new RuntimeException("Migrate the target table {$qualified[$table]} before importing.");
+            }
+            if (!$truncate && in_array($table, [self::QUEUE, self::RUNS], true)
+                && $pdo->query("SELECT 1 FROM ONLY {$qualified[$table]} LIMIT 1")->fetchColumn() !== false) {
+                throw new RuntimeException('Cannot merge WhatsApp queue and reservation snapshots. The target pair must be empty or explicitly replaced.');
+            }
+            foreach ($statements as $statement) {
+                $unknown = array_diff($statement['columns'], array_keys($columns));
+                if ($unknown !== []) {
+                    throw new RuntimeException("Unknown columns in {$qualified[$table]}: " . implode(', ', $unknown));
+                }
+                if (isset($columns['id']) && !in_array('id', $statement['columns'], true)) {
+                    throw new RuntimeException("{$qualified[$table]} rows must include their original IDs.");
+                }
+            }
+        }
+
+        if ($truncate) {
+            $pdo->exec("TRUNCATE TABLE {$tableList} CONTINUE IDENTITY RESTRICT");
+        }
+
+        $inserted = 0;
+        foreach ($batches as $table => $statements) {
+            foreach ($statements as $statement) {
+                $inserted += $this->importRows($pdo, $qualified[$table], $statement['columns'], $statement['rows'], $types[$prefix . $table]);
+            }
+        }
+        if ($inserted !== $expected) {
+            throw new RuntimeException("Expected {$expected} inserted rows; PostgreSQL inserted {$inserted}.");
+        }
+        $held = 0;
+        if (isset($qualified[self::QUEUE])) {
+            $stmt = $pdo->prepare('UPDATE ONLY ' . $qualified[self::QUEUE] . " SET last_error = (CASE WHEN status = 'pending' THEN ? ELSE ? END)"
+                . " || COALESCE(E'\\nPrevious error: ' || last_error, ''),"
+                . " status = 'needs_review', claim_token = NULL WHERE status IN ('pending', 'processing')");
+            $stmt->execute([WaQueueHold::PENDING_REASON, WaQueueHold::PROCESSING_REASON]);
+            $held = $stmt->rowCount();
+            if ($pdo->query('SELECT 1 FROM ONLY ' . $qualified[self::QUEUE]
+                . " WHERE status IN ('pending', 'processing') LIMIT 1")->fetchColumn() !== false) {
+                throw new RuntimeException('The restored queue still contains active messages; no rows were committed.');
+            }
+        }
+        foreach ($qualified as $table => $identifier) {
+            if (isset($types[$prefix . $table]['id'])) {
+                $this->resetSequence($pdo, $identifier, $truncate);
+            }
+        }
+        $pdo->commit();
+
+        return [$inserted, $held];
     }
 
     /** @param array<string, mixed> $config */
     private function createPostgresPdo(array $config): PDO
     {
-        $host = (string) ($config['hostname'] ?? 'localhost');
+        $host = (string) ($config['hostname'] ?? '');
         $port = (int) ($config['port'] ?? 5432);
         $database = (string) ($config['database'] ?? '');
         $username = (string) ($config['username'] ?? '');
         $password = (string) ($config['password'] ?? '');
+        if ($host === '' || $database === '' || $username === '' || $port < 1
+            || strpbrk($host . $database, ";\0") !== false || !empty($config['DSN']) || !empty($config['failover'])) {
+            throw new RuntimeException('Configure an explicit PostgreSQL hostname, port, database, and username without a DSN or failover.');
+        }
 
         return new PDO("pgsql:host={$host};port={$port};dbname={$database}", $username, $password, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
@@ -166,65 +376,85 @@ class ImportMysqlDumpToPostgres extends BaseCommand
      * @param list<string> $tables
      * @return array<string, array<string, string>>
      */
-    private function loadColumnTypes(PDO $pdo, array $tables): array
+    private function loadColumnTypes(PDO $pdo, string $schema, array $tables): array
     {
-        if ($tables === []) {
-            return [];
-        }
-
         $placeholders = implode(', ', array_fill(0, count($tables), '?'));
-        $sql = 'SELECT table_name, column_name, data_type FROM information_schema.columns '
-            . 'WHERE table_schema = ANY (current_schemas(false)) AND table_name IN (' . $placeholders . ')';
+        $sql = 'SELECT c.table_name, c.column_name, c.data_type FROM information_schema.columns c'
+            . ' JOIN pg_catalog.pg_namespace n ON n.nspname = c.table_schema'
+            . ' JOIN pg_catalog.pg_class t ON t.relnamespace = n.oid AND t.relname = c.table_name'
+            . " WHERE c.table_schema = ? AND t.relkind = 'r' AND NOT t.relispartition AND c.table_name IN ({$placeholders})";
         $stmt = $pdo->prepare($sql);
-        $stmt->execute($tables);
+        $stmt->execute([$schema, ...$tables]);
 
         $types = [];
-        foreach ($stmt->fetchAll() as $col) {
-            $types[$col['table_name']][$col['column_name']] = strtolower((string) $col['data_type']);
+        while (($col = $stmt->fetch()) !== false) {
+            $types[$col['table_name']][$col['column_name']] = $col['data_type'];
         }
 
         return $types;
     }
 
-    /** @return list<string> */
-    private function readInsertStatements(string $file): array
+    /** @return iterable<string> */
+    private function readInsertStatements(string $file): iterable
     {
-        $statements = [];
         $buffer = '';
         $handle = fopen($file, 'rb');
         if ($handle === false) {
-            return [];
+            throw new RuntimeException('Could not open the MySQL dump.');
         }
 
-        while (($line = fgets($handle)) !== false) {
-            if ($buffer === '' && ! preg_match('/^\s*INSERT\s+INTO\s+/i', $line)) {
-                continue;
-            }
+        try {
+            $firstLine = true;
+            while (($line = fgets($handle)) !== false) {
+                if ($firstLine && str_starts_with($line, "\xef\xbb\xbf")) {
+                    $line = substr($line, 3);
+                }
+                $firstLine = false;
+                if ($buffer === '' && !preg_match('/\A\s*(?:INSERT|REPLACE)\b/i', $line)) {
+                    continue;
+                }
 
-            $buffer .= $line;
-            if (str_ends_with(rtrim($line), ';')) {
-                $statements[] = $buffer;
-                $buffer = '';
+                $buffer .= $line;
+                if (str_ends_with(rtrim($line), ';')) {
+                    yield $buffer;
+                    $buffer = '';
+                }
             }
+            if ($buffer !== '' || !feof($handle)) {
+                throw new RuntimeException('The MySQL dump ended while reading its INSERT statements.');
+            }
+        } finally {
+            fclose($handle);
         }
-
-        fclose($handle);
-        return $statements;
     }
 
     /** @return array{table:string,columns:list<string>,rows:list<list<mixed>>}|null */
     private function parseInsertStatement(string $statement): ?array
     {
-        if (! preg_match('/INSERT\s+INTO\s+`?([a-zA-Z0-9_]+)`?\s*\((.*?)\)\s*VALUES\s*(.*);\s*$/is', $statement, $matches)) {
+        if (!preg_match('/\A\s*INSERT\s+INTO\s+(?:`([a-zA-Z0-9_]+)`|([a-zA-Z0-9_]+))\s*\((.*?)\)\s+VALUES\s*(.*);\s*\z/is', $statement, $matches, PREG_UNMATCHED_AS_NULL)) {
             return null;
         }
 
-        $table = $matches[1];
-        $columns = array_map(static fn (string $column): string => trim($column, " `\t\n\r\0\x0B"), explode(',', $matches[2]));
-        $rows = $this->parseValuesList($matches[3]);
+        $table = $matches[1] ?? $matches[2];
+        $columns = [];
+        foreach (explode(',', $matches[3]) as $column) {
+            if (!preg_match('/\A(?:`([a-zA-Z0-9_]+)`|([a-zA-Z0-9_]+))\z/', trim($column), $parts, PREG_UNMATCHED_AS_NULL)) {
+                throw new RuntimeException("Invalid INSERT column list for {$table}.");
+            }
+            $columns[] = $parts[1] ?? $parts[2];
+        }
+        if (count(array_unique($columns)) !== count($columns)) {
+            throw new RuntimeException("Duplicate INSERT columns for {$table}.");
+        }
+        $rows = $this->parseValuesList($matches[4]);
+        foreach ($rows as $row) {
+            if (count($row) !== count($columns)) {
+                throw new RuntimeException("INSERT values do not match the column list for {$table}.");
+            }
+        }
 
         // Legacy queue dumps contain a credential association removed from the current schema.
-        if ($table === 'wa_message_queue') {
+        if ($table === self::QUEUE) {
             $keyIndex = array_search('api_key_id', $columns, true);
             if ($keyIndex !== false) {
                 array_splice($columns, $keyIndex, 1);
@@ -232,6 +462,9 @@ class ImportMysqlDumpToPostgres extends BaseCommand
                     array_splice($row, $keyIndex, 1);
                 }
                 unset($row);
+            }
+            if ($columns === []) {
+                throw new RuntimeException('The WhatsApp queue INSERT contains no current columns.');
             }
         }
 
@@ -247,6 +480,7 @@ class ImportMysqlDumpToPostgres extends BaseCommand
         $inString = false;
         $escape = false;
         $inRow = false;
+        $expectRow = true;
         $wasQuoted = false;
         $length = strlen($values);
 
@@ -257,9 +491,11 @@ class ImportMysqlDumpToPostgres extends BaseCommand
                 if ($escape) {
                     $value .= match ($char) {
                         'n' => "\n",
+                        'b' => "\x08",
                         'r' => "\r",
                         't' => "\t",
                         '0' => "\0",
+                        'Z' => "\x1a",
                         default => $char,
                     };
                     $escape = false;
@@ -286,23 +522,26 @@ class ImportMysqlDumpToPostgres extends BaseCommand
                 continue;
             }
 
-            if ($char === "'") {
+            if (!$inRow) {
+                if (ctype_space($char)) {
+                    continue;
+                }
+                if ($char === '(' && $expectRow) {
+                    $inRow = true;
+                    $expectRow = false;
+                    continue;
+                }
+                if ($char === ',' && !$expectRow) {
+                    $expectRow = true;
+                    continue;
+                }
+                throw new RuntimeException('Malformed INSERT row list.');
+            }
+
+            if ($char === "'" && !$wasQuoted && trim($value) === '') {
                 $inString = true;
                 $wasQuoted = true;
-                // Discard any whitespace padding accumulated before the opening quote.
                 $value = '';
-                continue;
-            }
-
-            if ($char === '(') {
-                $inRow = true;
-                $row = [];
-                $value = '';
-                $wasQuoted = false;
-                continue;
-            }
-
-            if (! $inRow) {
                 continue;
             }
 
@@ -323,13 +562,17 @@ class ImportMysqlDumpToPostgres extends BaseCommand
                 continue;
             }
 
-            // Skip whitespace padding around already-quoted values; quoted content
-            // is captured inside the inString branch only.
-            if ($wasQuoted && ctype_space($char)) {
-                continue;
+            if ($wasQuoted) {
+                if (ctype_space($char)) {
+                    continue;
+                }
+                throw new RuntimeException('Unexpected data after a quoted INSERT value.');
             }
 
             $value .= $char;
+        }
+        if ($expectRow || $inRow || $inString) {
+            throw new RuntimeException('Incomplete INSERT row list.');
         }
 
         return $rows;
@@ -343,15 +586,16 @@ class ImportMysqlDumpToPostgres extends BaseCommand
         }
 
         $trimmed = trim($value);
-        if ($trimmed === '' || strcasecmp($trimmed, 'NULL') === 0) {
+        if (strcasecmp($trimmed, 'NULL') === 0) {
             return null;
         }
-
         if (is_numeric($trimmed)) {
-            return str_contains($trimmed, '.') ? (float) $trimmed : (int) $trimmed;
+            $integer = filter_var($trimmed, FILTER_VALIDATE_INT);
+
+            return $integer === false ? $trimmed : $integer;
         }
 
-        return $trimmed;
+        throw new RuntimeException('Use literal MySQL INSERT values (quoted strings, numbers, or NULL).');
     }
 
     /**
@@ -368,8 +612,11 @@ class ImportMysqlDumpToPostgres extends BaseCommand
             $column = $columns[$index] ?? '';
             $type = $columnTypes[$column] ?? '';
 
-            // MySQL zero dates -> NULL.
-            if (is_string($value) && in_array($value, ['0000-00-00', '0000-00-00 00:00:00'], true)) {
+            if (is_string($value) && str_contains($value, "\0")) {
+                throw new RuntimeException("PostgreSQL cannot preserve a NUL byte in {$column}.");
+            }
+            if ((str_starts_with($type, 'timestamp') || $type === 'date')
+                && in_array($value, ['0000-00-00', '0000-00-00 00:00:00'], true)) {
                 $row[$index] = null;
                 continue;
             }
@@ -421,7 +668,7 @@ class ImportMysqlDumpToPostgres extends BaseCommand
             }
         }
 
-        return null;
+        throw new RuntimeException('Invalid MySQL boolean value.');
     }
 
     private function isTextLikeType(string $type): bool
@@ -440,41 +687,59 @@ class ImportMysqlDumpToPostgres extends BaseCommand
         ], true);
     }
 
-    /** @param list<string> $columns @param list<list<mixed>> $rows */
-    private function importRows(PDO $pdo, string $table, array $columns, array $rows): void
+    /** @param list<string> $columns @param list<list<mixed>> $rows @param array<string, string> $types */
+    private function importRows(PDO $pdo, string $table, array $columns, array $rows, array $types): int
     {
         $columnSql = implode(', ', array_map($this->quoteIdent(...), $columns));
-        $placeholders = implode(', ', array_map(static fn (string $column): string => ':' . $column, $columns));
-        $stmt = $pdo->prepare('INSERT INTO ' . $this->quoteIdent($table) . " ({$columnSql}) VALUES ({$placeholders}) ON CONFLICT DO NOTHING");
-
+        $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+        $stmt = $pdo->prepare("INSERT INTO {$table} ({$columnSql}) VALUES ({$placeholders})");
+        $idColumn = array_search('id', $columns, true);
+        $inserted = 0;
         foreach ($rows as $row) {
-            $params = [];
-            foreach ($columns as $index => $column) {
-                $params[':' . $column] = $row[$index] ?? null;
-            }
             try {
-                $stmt->execute($params);
+                $stmt->execute($this->normalizeRow($columns, $row, $types));
+                $inserted += $stmt->rowCount();
             } catch (Throwable $e) {
-                $id = $params[':id'] ?? 'unknown';
-                throw new \RuntimeException("Failed importing {$table} row id {$id}: " . $e->getMessage(), 0, $e);
+                $id = $idColumn === false ? 'n/a' : (int) $row[$idColumn];
+                throw new RuntimeException("Failed importing {$table} row id {$id}: " . $e->getMessage(), 0, $e);
             }
         }
+
+        return $inserted;
     }
 
-    private function resetSequence(PDO $pdo, string $table, string $column): void
+    private function resetSequence(PDO $pdo, string $table, bool $truncate): void
     {
-        $tableLiteral = $pdo->quote($table);
-        $columnLiteral = $pdo->quote($column);
-        $pdo->exec('SELECT setval(pg_get_serial_sequence(' . $tableLiteral . ', ' . $columnLiteral . '), COALESCE((SELECT MAX(' . $this->quoteIdent($column) . ') FROM ' . $this->quoteIdent($table) . '), 1), true) WHERE pg_get_serial_sequence(' . $tableLiteral . ', ' . $columnLiteral . ') IS NOT NULL');
-    }
-
-    private function trySetReplicationRole(PDO $pdo, string $role): void
-    {
-        try {
-            $pdo->exec("SET session_replication_role = {$role}");
-        } catch (Throwable) {
-            // Non-superuser roles cannot set this. Import still proceeds in table order.
+        $lookup = $pdo->prepare('SELECT n.nspname, c.relname, s.seqstart, s.seqincrement, s.seqmax'
+            . ' FROM pg_catalog.pg_sequence s JOIN pg_catalog.pg_class c ON c.oid = s.seqrelid'
+            . ' JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace'
+            . " WHERE s.seqrelid = pg_catalog.pg_get_serial_sequence(?, 'id')::pg_catalog.regclass");
+        $lookup->execute([$table]);
+        $sequence = $lookup->fetch();
+        if ($sequence === false) {
+            return;
         }
+        $identifier = $this->quoteIdent($sequence['nspname']) . '.' . $this->quoteIdent($sequence['relname']);
+        if ((int) $sequence['seqincrement'] !== 1) {
+            throw new RuntimeException("Cannot resync {$identifier}: expected an ascending unit increment.");
+        }
+
+        $start = (int) $sequence['seqstart'];
+        $max = (int) $sequence['seqmax'];
+        $id = $pdo->query("SELECT MAX(id) FROM ONLY {$table}")->fetchColumn();
+        if ($id !== null && (int) $id >= $max) {
+            throw new RuntimeException("Cannot resync {$identifier}: sequence exhausted.");
+        }
+        $next = $id === null ? $start : max($start, (int) $id + 1);
+        if (!$truncate) {
+            $current = $pdo->query("SELECT last_value, is_called FROM {$identifier}")->fetch();
+            if ($current['is_called'] && (int) $current['last_value'] >= $max) {
+                throw new RuntimeException("Cannot resync {$identifier}: sequence exhausted.");
+            }
+            $next = max($next, (int) $current['last_value'] + (int) $current['is_called']);
+        }
+        // Unlike setval(), RESTART is transactional.
+        $pdo->exec("ALTER SEQUENCE {$identifier} RESTART WITH {$next}");
     }
 
     private function quoteIdent(string $identifier): string

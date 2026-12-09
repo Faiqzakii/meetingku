@@ -98,9 +98,17 @@ class ZoomLibrary
      */
     public function createMeeting(string $topic, string $startTime, int $duration, string $agenda = ''): ?array
     {
+        $outcome = $this->createMeetingOutcome($topic, $startTime, $duration, $agenda);
+
+        return $outcome['meeting'] ?? null;
+    }
+
+    /** A rejected create can be attempted again; an uncertain one may already exist. */
+    public function createMeetingOutcome(string $topic, string $startTime, int $duration, string $agenda): array
+    {
         $token = $this->getAccessToken();
         if (!$token) {
-            return null;
+            return ['status' => 'rejected', 'error' => 'Zoom access token unavailable; create was not submitted.'];
         }
 
         $meetingData = [
@@ -127,6 +135,9 @@ class ZoomLibrary
         }
 
         $payload = json_encode($meetingData);
+        if ($payload === false) {
+            return ['status' => 'rejected', 'error' => 'Could not encode the Zoom create request.'];
+        }
 
         $ch = curl_init();
         curl_setopt_array($ch, [
@@ -148,23 +159,27 @@ class ZoomLibrary
 
         if ($curlErr) {
             log_message('error', 'Zoom createMeeting curl error: ' . $curlErr);
-            return null;
+            return ['status' => 'uncertain', 'error' => 'No complete response to the Zoom create request.'];
         }
 
-        $data = json_decode($response, true);
+        $data = json_decode($response, true, 512, JSON_BIGINT_AS_STRING);
+        $id = $data['id'] ?? null;
+        if ($httpCode === 201 && (is_string($id) || is_int($id)) && preg_match('/\A\d{9,15}\z/', (string) $id)) {
+            log_message('info', 'Zoom meeting created: ID=' . $id);
 
-        if ($httpCode !== 201 || !isset($data['id'])) {
-            log_message('error', 'Zoom createMeeting failed: HTTP ' . $httpCode . ' - ' . $response);
-            return null;
+            return ['status' => 'created', 'meeting' => [
+                'id' => (string) $id,
+                'join_url' => $data['join_url'] ?? '',
+                'start_url' => $data['start_url'] ?? '',
+            ]];
         }
 
-        log_message('info', 'Zoom meeting created: ID=' . $data['id']);
+        $rejected = in_array($httpCode, [400, 401, 403, 404, 405, 415, 422, 429], true)
+            && is_int($data['code'] ?? null);
+        $error = 'Zoom create returned HTTP ' . $httpCode . ' without a meeting ID.';
+        log_message('error', $error);
 
-        return [
-            'id'        => (string) $data['id'],
-            'join_url'  => $data['join_url'] ?? '',
-            'start_url' => $data['start_url'] ?? '',
-        ];
+        return ['status' => $rejected ? 'rejected' : 'uncertain', 'error' => $error];
     }
 
     /**
@@ -190,6 +205,9 @@ class ZoomLibrary
         }
         if (isset($data['duration'])) {
             $payload['duration'] = $data['duration'];
+        }
+        if (isset($data['timezone'])) {
+            $payload['timezone'] = $data['timezone'];
         }
 
         $ch = curl_init();
@@ -260,9 +278,12 @@ class ZoomLibrary
             return false;
         }
 
-        // 204 No Content = success
+        // Zoom's 3001 response confirms the meeting is already absent after a retry.
+        if ($httpCode === 404 && (json_decode($response, true)['code'] ?? null) === 3001) {
+            return true;
+        }
         if ($httpCode !== 204) {
-            log_message('error', 'Zoom deleteMeeting failed: HTTP ' . $httpCode . ' - ' . $response);
+            log_message('error', 'Zoom deleteMeeting failed: HTTP ' . $httpCode);
             return false;
         }
 
@@ -304,10 +325,10 @@ class ZoomLibrary
             return null;
         }
 
-        $data = json_decode($response, true);
+        $data = json_decode($response, true, 512, JSON_BIGINT_AS_STRING);
 
         if ($httpCode !== 200 || !isset($data['id'])) {
-            log_message('error', 'Zoom getMeeting failed: HTTP ' . $httpCode . ' - ' . $response);
+            log_message('error', 'Zoom getMeeting failed: HTTP ' . $httpCode);
             return null;
         }
 
@@ -316,6 +337,7 @@ class ZoomLibrary
             'join_url'  => $data['join_url'] ?? '',
             'start_url' => $data['start_url'] ?? '',
             'topic'     => $data['topic'] ?? '',
+            'agenda'    => $data['agenda'] ?? '',
             'start_time' => $data['start_time'] ?? '',
             'duration'  => $data['duration'] ?? 0,
         ];

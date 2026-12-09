@@ -62,16 +62,19 @@ class AuthController extends Controller
                 ->with('error', 'Username tidak ditemukan');
         }
 
-        if ($pegawai && password_verify($password, $pegawai['password'])) {
+        if (password_verify($password, $pegawai['password'])) {
             $sessionData = [
                 'pegawai_id' => $pegawai['id'],
                 'nama' => $pegawai['nama'],
                 'username' => $pegawai['username'],
                 'is_admin' => bool_val($pegawai['is_admin']),
+                'password_fingerprint' => hash('sha256', $pegawai['password']),
                 'logged_in' => true
             ];
 
-            session()->set($sessionData);
+            $session = session();
+            $session->regenerate(true);
+            $session->set($sessionData);
             return redirect()->to('/')->with('success', 'Login berhasil');
         }
 

@@ -108,9 +108,13 @@ php spark wa:daily-summary-scheduler --time 15:00 --sleep 60
 
 Scheduler mengejar jadwal jika hidup kembali setelah jam mulai pada hari yang sama. Enqueue otomatis hanya sekali per tanggal kirim. `wa:daily-summary --force` menambahkan satu pesan ekstra; setelah itu run tanpa `--force` tetap tidak menggandakan ringkasan.
 
+Gunakan `MEETING_NOTIFICATION_GROUP_ID` untuk pengumuman booking. App dan worker harus memakai nilai yang sama; scheduler dan worker juga harus memakai `WA_DAILY_SUMMARY_GROUP_ID` yang sama. Jika grup dipindah, pesan otomatis lama untuk grup sebelumnya dibatalkan. Ringkasan dari jadwal otomatis tidak dikirim setelah tanggal agendanya lewat. `--group`, `--date`, dan `--force` adalah override manual yang disengaja.
+
 Ringkasan menyimpan tanggal agenda yang dipilih (`--date` atau besok). Worker membaca ulang agenda untuk tanggal itu sebelum setiap percobaan kirim. Rapat yang sudah dihapus, ditolak, atau dibatalkan tidak muncul di ringkasan.
 
 Menghapus meeting membatalkan notifikasi terkait yang masih `pending`. Baris antrean tetap tercatat sebagai `cancelled`; riwayat kirim dan item `needs_review` tidak dihapus. Worker mengecek keberadaan meeting sebelum mengirim notifikasi terkait, tetapi penghapusan setelah pengecekan itu tidak menjamin pesan batal. Notifikasi pribadi lama yang tidak memiliki ID meeting tidak bisa dicocokkan otomatis.
+
+Edit booking memperbarui pengumuman awal yang belum dikirim dan jadwal H-2-nya. Worker mengecek status dan versi booking; perubahan yang lebih baru menggantikan pemberitahuan lama. Notifikasi pribadi memakai nomor pegawai yang terdaftar saat antre dan dicek lagi sebelum kirim. Nomor yang berubah atau tidak lagi terdaftar tidak menerima tautan; pesan lama tanpa identitas yang dapat diverifikasi perlu ditinjau.
 
 Pesan `processing` yang klaimnya kedaluwarsa (lima menit), atau yang hasil kirimnya tidak pasti, masuk `needs_review`. Worker tidak mengirimnya ulang sendiri. Dari host yang tepercaya:
 
@@ -119,6 +123,7 @@ php spark wa:queue-reconcile list
 php spark wa:queue-reconcile show ID
 php spark wa:queue-reconcile confirm-sent ID --provider-id PROVIDER_ID
 php spark wa:queue-reconcile confirm-unsent-and-requeue ID
+php spark wa:queue-reconcile confirm-unsent-and-cancel ID
 ```
 
 Gunakan `list --after ID` untuk halaman berikutnya. Cocokkan pesan dengan riwayat WhatsApp/GOWA sebelum konfirmasi. `--provider-id` opsional; `confirm-sent` mencatat waktu rekonsiliasi, bukan waktu pengiriman yang tidak diketahui. Hentikan semua worker sebelum `confirm-unsent-and-requeue` dan jalankan hanya setelah dipastikan pesan memang belum terkirim. Biarkan item dalam `needs_review` jika hasilnya masih tidak jelas.
@@ -185,6 +190,23 @@ Cadangkan database. Hentikan penulisan aplikasi, `meetingku-worker`, dan `meetin
 
 **Rollback:** hentikan penulisan aplikasi, worker, dan scheduler lagi. Kembalikan hanya migrasi `KeepWaNotificationsCurrent` dan gunakan kode versi sebelumnya. Status `cancelled` tetap dipertahankan. Worker lama mengirim teks ringkasan yang tersimpan tanpa menyusun ulang agenda; tinjau pesan yang masih antre dan rekonsiliasi `needs_review` sebelum menyalakannya lagi.
 
+### Upgrade konsistensi booking, Zoom, dan antrean
+
+Cadangkan database, hentikan penulisan app, worker, dan scheduler, lalu jalankan `php spark migrate` dari image baru sebelum membuat ulang keempat service. Migrasi menambah metadata penerima dan versi booking pada antrean serta tabel operasi Zoom yang belum selesai. Pengguna dengan sesi dari versi lama harus login ulang. Halaman edit yang lama perlu dimuat ulang.
+
+Jika Zoom belum selesai dibuat, disinkronkan, atau dihapus, lihat operasi yang tertunda dari host tepercaya:
+
+```bash
+php spark zoom:reconcile list
+php spark zoom:reconcile retry ID
+php spark zoom:reconcile confirm-not-created ID
+php spark zoom:reconcile confirm-created ID ZOOM_ID
+```
+
+`retry` memakai jadwal terbaru atau menuntaskan penghapusan jika tidak ada booking yang memakai sesi itu. Command tidak mengulangi pembuatan Zoom yang belum jelas hasilnya. Cocokkan penanda agenda pada dashboard Zoom sebelum memilih hasil pembuatan. Link tersimpan atau notifikasi masuk antrean belum berarti WhatsApp dikirim; konfirmasi pengiriman terlihat di antrean.
+
+**Rollback:** hentikan penulis dan layanan belakang layar. Selesaikan operasi Zoom yang tertunda sebelum menghapus tabelnya; menyimpan backup saja tidak menyelesaikan efek di Zoom. Tahan dan tinjau pesan WhatsApp sebelum menyalakan worker versi sebelumnya karena worker itu tidak memiliki pengecekan penerima dan versi booking. Bila menggunakan backup, ikuti prosedur penahanan antrean di bawah.
+
 ### Penghapusan API inbound dan API key MeetingKu
 
 **Breaking change:** seluruh API inbound meeting, ruangan, dan pesan/antrean WhatsApp beserta pengelolaan key MeetingKu telah dihapus. Endpoint lama tidak dijadikan publik tanpa autentikasi dan tidak memiliki pengganti publik. Hentikan integrasi pemanggil API lama sebelum upgrade. UI CRUD meeting/ruangan, Zoom, notifikasi internal, status/dashboard GOWA, antrean/riwayat, worker, scheduler, dan `/healthz` tetap tersedia.
@@ -207,7 +229,7 @@ Cadangkan database. Hentikan penulisan aplikasi, `meetingku-worker`, dan `meetin
 3. Migrasi baru `2026-10-23-000001_RemoveWhatsappApiKeys.php` menghapus foreign key `wa_message_queue.api_key_id`, kolom tersebut, lalu tabel `wa_api_keys`. Baris antrean/riwayat, status retry, dan `wa_settings` dipertahankan. Kredensial key dan asosiasi key ke antrean yang dihapus **tidak dapat dipulihkan tanpa backup pra-migrasi**. Simpan `GOWA_USERNAME` dan `GOWA_PASSWORD` di secret/env platform untuk pengiriman outbound dan pembacaan status GOWA.
 4. Aktifkan kembali akses UI dan keempat service. Periksa login/CRUD, halaman WhatsApp, pemrosesan antrean, scheduler, dan `/healthz` setelah deployment. Penghapusan API tidak memerlukan penghapusan container atau volume.
 
-**Rollback:** `down()` migrasi hanya membuat ulang schema key kosong dan kolom/FK antrean yang nullable; tidak mengembalikan key maupun asosiasi sebelumnya. Rollback schema saja juga tidak mengembalikan route API yang dihapus. Untuk pemulihan penuh, hentikan penulisan/worker/scheduler, pulihkan backup pra-upgrade yang sesuai, lalu deploy kode lama yang cocok dengan schema tersebut. Restore backup mengembalikan antrean ke keadaan saat backup; rekonsiliasi pesan yang sudah terkirim sejak backup sebelum menyalakan worker agar tidak terjadi pengiriman ulang. Simpan volume auth/session; jangan gunakan `down -v` atau volume pruning.
+**Rollback:** `down()` migrasi hanya membuat ulang schema key kosong dan kolom/FK antrean yang nullable; tidak mengembalikan key maupun asosiasi sebelumnya. Rollback schema saja juga tidak mengembalikan route API yang dihapus. Untuk pemulihan penuh, hentikan penulisan/worker/scheduler, pulihkan backup pra-upgrade yang sesuai, lalu deploy kode yang cocok dengan schema tersebut. Sebelum worker berjalan, tahan baris aktif dari snapshot dengan `php spark wa:queue-hold` pada versi yang mendukungnya, setelah skema antrean tersedia. Rekonsiliasi hasil di GOWA/WhatsApp sebelum melepas pesan. Jangan nyalakan worker lama yang tidak mendukung penahanan sebelum operasi ini diselesaikan. Simpan volume auth/session; jangan gunakan `down -v` atau volume pruning.
 
 ### Migrasi dari WAHA ke GOWA
 
@@ -254,7 +276,7 @@ Untuk dump yang dibuat sebelum upgrade audit, impor dengan skema/kode sumber yan
 1. Buat dump data dari server MySQL lama:
 
    ```bash
-   mysqldump --no-create-info --skip-triggers --single-transaction \
+   mysqldump --no-create-info --complete-insert --skip-triggers --single-transaction \
      -u USER -p DATABASE_NAME > mysql-data.sql
    ```
 
@@ -290,21 +312,23 @@ Untuk dump yang dibuat sebelum upgrade audit, impor dengan skema/kode sumber yan
    ```bash
    php spark db:import-mysql-dump \
      --file mysql-data.sql \
+     --tables pegawai,ruangan,meeting,wa_settings,wa_message_queue,wa_daily_summary_runs \
      --truncate
    ```
 
    Jika ingin memakai group selain default:
 
    ```bash
-   php spark db:import-mysql-dump --file mysql-data.sql --group production --truncate
+   php spark db:import-mysql-dump --file mysql-data.sql --group production \
+     --tables pegawai,ruangan,meeting,wa_settings,wa_message_queue,wa_daily_summary_runs --truncate
    ```
 
 Catatan:
 
-- Command hanya mengimpor `INSERT` untuk tabel aktif MeetingKu: `pegawai`, `ruangan`, `meeting`, `wa_settings`, `wa_message_queue`. Tabel lama `wa_api_keys` tidak diimpor dan kolom lama `wa_message_queue.api_key_id` diabaikan; backup lama tetap sensitif karena dapat berisi data kredensial key.
-- `--truncate` menghapus isi tabel target dulu; jangan pakai jika target sudah berisi data baru.
-- ID lama dipertahankan dan sequence PostgreSQL di-reset setelah import.
-- Database target selalu dari konfigurasi CodeIgniter/`.env`; tidak perlu tulis password di command.
+- Tabel lama `wa_api_keys` tidak diimpor dan `wa_message_queue.api_key_id` diabaikan. Backup lama tetap sensitif.
+- `--truncate` membutuhkan daftar tabel pengganti yang eksplisit. Hentikan app, worker, dan scheduler lebih dulu. Gunakan `--empty-tables` hanya untuk tabel yang dipastikan kosong di snapshot. Untuk dump sebelum tabel penanda ringkasan tersedia, gunakan `--legacy-summary-runs` dengan `wa_settings`, `wa_message_queue`, dan `wa_daily_summary_runs` dalam daftar.
+- ID lama dipertahankan. Baris `pending` atau `processing` dari dump masuk `needs_review`; rekonsiliasi sebelum kirim ulang. Impor tidak menyalakan worker atau scheduler.
+- Target database dan schema mengikuti grup CodeIgniter; tidak perlu menulis password di command.
 - Jangan commit file dump SQL; simpan sementara di server lalu hapus setelah import.
 
 ## Testing

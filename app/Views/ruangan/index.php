@@ -158,7 +158,9 @@
                     <div class="stack">
                         <div class="field">
                             <label class="field-label" for="add_nama_ruangan">Nama ruangan</label>
+                            <?php $oldName = old('nama_ruangan', '', false); ?>
                             <input class="input" type="text" id="add_nama_ruangan" name="nama_ruangan" required
+                                   value="<?= esc(is_string($oldName) ? $oldName : '', 'attr') ?>"
                                    minlength="3" maxlength="100"
                                    data-rule-label="Nama ruangan"
                                    data-rule-min="3" data-rule-max="100">
@@ -166,16 +168,18 @@
                         <div class="field">
                             <label class="field-label" for="add_tipe">Tipe</label>
                             <select class="input" id="add_tipe" name="tipe" required>
-                                <option value="Offline">Offline</option>
-                                <option value="Online">Online</option>
-                                <option value="Hybrid">Hybrid</option>
+                                <?php $oldType = old('tipe', 'Offline'); ?>
+                                <option value="Offline" <?= $oldType === 'Offline' ? 'selected' : '' ?>>Offline</option>
+                                <option value="Online" <?= $oldType === 'Online' ? 'selected' : '' ?>>Online</option>
+                                <option value="Hybrid" <?= $oldType === 'Hybrid' ? 'selected' : '' ?>>Hybrid</option>
                             </select>
                         </div>
                         <div class="field">
                             <label class="field-label" for="add_status">Status</label>
                             <select class="input" id="add_status" name="is_active" required>
-                                <option value="1">Aktif</option>
-                                <option value="0">Nonaktif</option>
+                                <?php $oldActive = bool_val(old('is_active', true)); ?>
+                                <option value="1" <?= $oldActive ? 'selected' : '' ?>>Aktif</option>
+                                <option value="0" <?= $oldActive ? '' : 'selected' ?>>Nonaktif</option>
                             </select>
                         </div>
                     </div>

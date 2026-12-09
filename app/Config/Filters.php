@@ -22,6 +22,7 @@ class Filters extends BaseConfig
         'invalidchars'  => InvalidChars::class,
         'secureheaders' => SecureHeaders::class,
         'throttle'      => \App\Filters\ThrottleFilter::class,
+        'current-identity' => \App\Filters\CurrentIdentityFilter::class,
         'auth'          => \App\Filters\LoginFilter::class,
         'admin'         => \App\Filters\AdminFilter::class,
         'public'        => \App\Filters\PublicFilter::class,
@@ -38,6 +39,7 @@ class Filters extends BaseConfig
                 'auth/logout',
             ]],
             'invalidchars',
+            'current-identity' => ['except' => ['healthz']],
         ],
         'after' => [
             'toolbar',

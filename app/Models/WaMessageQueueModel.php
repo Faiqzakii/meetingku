@@ -17,7 +17,8 @@ class WaMessageQueueModel extends Model
     protected $returnType = 'array';
     protected $useTimestamps = true;
     protected $allowedFields = [
-        'to_number', 'message', 'meta_kind', 'meta_meeting_id', 'status', 'attempts', 'max_attempts',
+        'to_number', 'message', 'meta_kind', 'meta_meeting_id', 'meta_pegawai_id', 'meta_revision',
+        'status', 'attempts', 'max_attempts',
         'scheduled_at', 'processing_at', 'sent_at', 'failed_at', 'last_error', 'provider_message_id',
         'summary_date',
     ];
@@ -52,7 +53,7 @@ class WaMessageQueueModel extends Model
                 }
 
                 $result = $this->db->table($this->table)
-                    ->select('id, to_number, message, meta_meeting_id, summary_date, attempts, max_attempts, scheduled_at, processing_at, claim_token')
+                    ->select('id, to_number, message, meta_kind, meta_meeting_id, meta_pegawai_id, meta_revision, summary_date, attempts, max_attempts, scheduled_at, processing_at, claim_token')
                     ->where('id', $candidate['id'])->get();
                 $row = $result ? $result->getRowArray() : null;
                 if ($row === null) {
@@ -86,6 +87,25 @@ class WaMessageQueueModel extends Model
     {
         $this->updateQueue(
             $this->db->table($this->table)->where('meta_meeting_id', $meetingId)->where('status', 'pending'),
+            ['status' => 'cancelled'],
+        );
+    }
+
+    public function refreshPendingNewNotice(int $id, string $message, string $when): bool
+    {
+        $scheduled = $this->db->escape($when);
+        $pending = $this->db->table($this->table)->where('meta_meeting_id', $id)
+            ->where('meta_kind', 'new_meeting')->where('status', 'pending')
+            ->set('scheduled_at', "CASE WHEN attempts = 0 OR scheduled_at < {$scheduled} THEN {$scheduled} ELSE scheduled_at END", false);
+
+        return $this->updateQueue($pending, ['message' => $message]) > 0;
+    }
+
+    public function supersedePendingNotices(int $id, array $kinds): void
+    {
+        $this->updateQueue(
+            $this->db->table($this->table)->where('meta_meeting_id', $id)->where('status', 'pending')
+                ->whereIn('meta_kind', $kinds),
             ['status' => 'cancelled'],
         );
     }
@@ -124,6 +144,14 @@ class WaMessageQueueModel extends Model
         ) === 1;
     }
 
+    public function cancelUnsentReview(int $id): bool
+    {
+        return $this->updateQueue(
+            $this->db->table($this->table)->where('id', $id)->where('status', 'needs_review'),
+            ['status' => 'cancelled'],
+        ) === 1;
+    }
+
     public function hasDailySummary(string $sendDay): bool
     {
         $result = $this->db->table(self::SUMMARY_RUNS_TABLE)->select('send_day')->where('send_day', $sendDay)->get(1);
@@ -140,6 +168,7 @@ class WaMessageQueueModel extends Model
         string $agendaDate,
         string $message,
         bool $force,
+        bool $automatic = false,
     ): int|string|null {
         $table = $this->db->escapeIdentifiers($this->db->prefixTable(self::SUMMARY_RUNS_TABLE));
         $onConflict = match ($this->db->DBDriver) {
@@ -148,7 +177,7 @@ class WaMessageQueueModel extends Model
             default => throw new RuntimeException('Unsupported database driver for the daily WhatsApp summary.'),
         };
 
-        return $this->inTransaction(function () use ($sendDay, $groupId, $agendaDate, $message, $force, $table, $onConflict): int|string|null {
+        return $this->inTransaction(function () use ($sendDay, $groupId, $agendaDate, $message, $force, $automatic, $table, $onConflict): int|string|null {
             // A null queue ID belongs to this transaction; zero records a migrated legacy marker.
             if ($this->db->query("INSERT INTO {$table} (send_day) VALUES (?) {$onConflict}", [$sendDay]) === false) {
                 throw new RuntimeException('Could not reserve the daily WhatsApp summary.');
@@ -165,6 +194,7 @@ class WaMessageQueueModel extends Model
             $queueId = $this->insert([
                 'to_number' => $groupId,
                 'message' => $message,
+                'meta_kind' => $automatic ? 'daily_summary_auto' : 'daily_summary_manual',
                 'summary_date' => $agendaDate,
                 'status' => 'pending',
                 'attempts' => 0,

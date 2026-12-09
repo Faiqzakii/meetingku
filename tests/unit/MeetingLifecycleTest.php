@@ -1,0 +1,179 @@
+<?php
+
+use App\Controllers\MeetingController;
+use App\Libraries\MeetingNotice;
+use App\Models\MeetingModel;
+use App\Models\WaMessageQueueModel;
+use CodeIgniter\Config\Factories;
+use CodeIgniter\Test\CIUnitTestCase;
+use Config\Database;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+
+/** @internal */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
+final class MeetingLifecycleTest extends CIUnitTestCase
+{
+    private MeetingModel $bookings;
+    private WaMessageQueueModel $queue;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        if (!extension_loaded('sqlite3')) {
+            $this->markTestSkipped('SQLite3 is required for booking lifecycle tests.');
+        }
+        $config = new class extends Database {
+            public array $tests = ['DBDriver' => 'SQLite3', 'database' => ':memory:', 'DBDebug' => true];
+        };
+        Factories::injectMock('config', Database::class, $config);
+        $this->db = Database::connect('tests');
+        $this->db->query('CREATE TABLE ruangan (id INTEGER PRIMARY KEY, nama_ruangan TEXT, tipe TEXT, is_active INTEGER)');
+        $this->db->query("INSERT INTO ruangan VALUES (1, 'Aula', 'Hybrid', 1), (2, 'Ruang Arsip', 'Offline', 0)");
+        $this->db->query('CREATE TABLE pegawai (id INTEGER PRIMARY KEY, nama TEXT, no_hp TEXT)');
+        $this->db->query("INSERT INTO pegawai VALUES (1, 'Pemohon Uji', NULL)");
+        $this->db->query(<<<'SQL'
+            CREATE TABLE meeting (
+                id INTEGER PRIMARY KEY, nama_keg TEXT, ruangan_id INTEGER, pegawai_id INTEGER, jumlah_peserta INTEGER,
+                fasilitas TEXT, waktu_mulai TEXT, waktu_selesai TEXT, status TEXT, zoom_meeting_id TEXT,
+                zoom_source_meeting_id INTEGER, zoom_join_url TEXT, zoom_start_url TEXT, start_token TEXT,
+                status_changed_by INTEGER, status_changed_at TEXT, last_edited_by INTEGER, last_edited_at TEXT,
+                created_at TEXT, updated_at TEXT
+            )
+            SQL);
+        $this->db->query(<<<'SQL'
+            CREATE TABLE wa_message_queue (
+                id INTEGER PRIMARY KEY, to_number TEXT, message TEXT, meta_kind TEXT, meta_meeting_id INTEGER,
+                meta_pegawai_id INTEGER, meta_revision TEXT, status TEXT, attempts INTEGER, max_attempts INTEGER,
+                scheduled_at TEXT, updated_at TEXT, created_at TEXT
+            )
+            SQL);
+        $this->bookings = new MeetingModel($this->db);
+        $this->queue = new WaMessageQueueModel($this->db);
+    }
+
+    public function testEditMovesThePendingHMinusTwoNoticeAndRejectsAStaleSecondEdit(): void
+    {
+        $start = new DateTimeImmutable('+7 days noon');
+        $id = $this->booking($start);
+        $before = $this->bookings->find($id);
+        $notice = $this->queue->insert([
+            'to_number' => MeetingNotice::groupId(), 'meta_kind' => 'new_meeting', 'meta_meeting_id' => $id,
+            'message' => 'Jadwal sebelum diedit', 'status' => 'pending', 'attempts' => 0,
+            'scheduled_at' => MeetingNotice::scheduledAt($before['waktu_mulai']),
+        ]);
+        $moved = $start->modify('-2 days');
+        $payload = $this->editPayload($before, $moved, 'Jadwal dipindahkan');
+        $this->action('update', $id, $payload);
+        $this->assertSame('Jadwal dipindahkan', $this->bookings->find($id)['nama_keg']);
+        $this->assertSame(1, $this->queue->countAllResults());
+        $this->assertSame(MeetingNotice::scheduledAt($moved->format('Y-m-d H:i:s')), $this->queue->find($notice)['scheduled_at']);
+        $this->assertStringContainsString('Jadwal dipindahkan', $this->queue->find($notice)['message']);
+
+        $this->action('update', $id, array_replace($payload, ['nama_keg' => 'Perubahan dari formulir lama']));
+        $this->assertSame('Jadwal dipindahkan', $this->bookings->find($id)['nama_keg']);
+        $this->assertSame('Meeting sudah berubah atau form telah dikirim. Periksa data terbaru.', session()->getFlashdata('error'));
+    }
+
+    public function testManualZoomDoesNotClaimItSentWhatsAppAndOnlyQueuesWithARecipient(): void
+    {
+        $id = $this->booking(new DateTimeImmutable('+4 days noon'), 1, 'approved');
+        $join = 'https://us02web.zoom.us/j/11111111111';
+        $this->action('updateManualZoomJoin', $id, [
+            'booking_version' => MeetingModel::formVersion($this->bookings->find($id)),
+            'zoom_join_url' => $join,
+        ]);
+        $this->assertSame($join, $this->bookings->find($id)['zoom_join_url']);
+        $this->assertSame(0, $this->queue->countAllResults());
+        $this->assertStringContainsString('Tidak ada notifikasi WhatsApp', session()->getFlashdata('success'));
+
+        $this->db->table('pegawai')->where('id', 1)->update(['no_hp' => '62800000123']);
+        $this->action('updateManualZoomJoin', $id, [
+            'booking_version' => MeetingModel::formVersion($this->bookings->find($id)),
+            'zoom_join_url' => 'https://us02web.zoom.us/j/22222222222',
+        ]);
+        $queued = $this->queue->first();
+        $this->assertSame('pending', $queued['status']);
+        $this->assertSame('62800000123', $queued['to_number']);
+        $this->assertSame(1, (int) $queued['meta_pegawai_id']);
+        $this->assertStringContainsString('Notifikasi WhatsApp masuk antrean', session()->getFlashdata('success'));
+    }
+
+    public function testCancellingKeepsHistoryAndDoesNotLeaveAnOlderEditPending(): void
+    {
+        $id = $this->booking(new DateTimeImmutable('+4 days noon'));
+        $new = $this->queue->insert([
+            'to_number' => MeetingNotice::groupId(), 'meta_kind' => 'new_meeting', 'meta_meeting_id' => $id,
+            'message' => 'Sudah dikirim', 'status' => 'sent', 'attempts' => 1,
+        ]);
+        $oldEdit = $this->queue->insert([
+            'to_number' => MeetingNotice::groupId(), 'meta_kind' => 'edit_meeting', 'meta_meeting_id' => $id,
+            'message' => 'Perubahan lama', 'status' => 'pending', 'attempts' => 1,
+        ]);
+        $this->action('updateStatus', $id, ['status' => 'cancelled', 'booking_version' => MeetingModel::formVersion($this->bookings->find($id))]);
+        $this->assertSame('cancelled', $this->bookings->find($id)['status']);
+        $this->assertSame('sent', $this->queue->find($new)['status']);
+        $this->assertSame('cancelled', $this->queue->find($oldEdit)['status']);
+        $pending = $this->queue->where('status', 'pending')->findAll();
+        $this->assertSame(['meeting_cancelled'], array_column($pending, 'meta_kind'));
+        $this->assertStringContainsString('Agenda pengujian', $pending[0]['message']);
+    }
+
+    public function testCannotApproveInactiveOrOverlappingPhysicalBooking(): void
+    {
+        $start = new DateTimeImmutable('+4 days noon');
+        $inactive = $this->booking($start, 2);
+        $this->booking($start, 1, 'approved');
+        $overlap = $this->booking($start);
+        foreach ([$inactive, $overlap] as $id) {
+            $this->action('updateStatus', $id, ['status' => 'approved', 'booking_version' => MeetingModel::formVersion($this->bookings->find($id))]);
+            $this->assertSame('pending', $this->bookings->find($id)['status']);
+        }
+        $adjacent = $this->booking($start->modify('+1 hour'));
+        $this->action('updateStatus', $adjacent, ['status' => 'approved', 'booking_version' => MeetingModel::formVersion($this->bookings->find($adjacent))]);
+        $this->assertSame('approved', $this->bookings->find($adjacent)['status']);
+    }
+
+    public function testAgendaIncludesOvernightMeetingsWithoutIncludingExactBoundary(): void
+    {
+        $this->booking(new DateTimeImmutable('2025-12-09 23:30:00'), 1, 'approved');
+        $this->booking(new DateTimeImmutable('2025-12-09 23:00:00'), 1, 'approved');
+        $this->booking(new DateTimeImmutable('2025-12-10 23:30:00'), 1, 'cancelled');
+        $onNextDay = $this->bookings->getDailyAgenda('2025-12-10');
+        $this->assertSame(['2025-12-09 23:30:00'], array_column($onNextDay, 'waktu_mulai'));
+        $this->assertCount(2, $this->bookings->getDailyAgenda('2025-12-09'));
+    }
+
+    private function booking(DateTimeImmutable $start, int $room = 1, string $status = 'pending'): int
+    {
+        return (int) $this->bookings->insert([
+            'nama_keg' => 'Agenda pengujian', 'ruangan_id' => $room, 'pegawai_id' => 1, 'jumlah_peserta' => 4,
+            'waktu_mulai' => $start->format('Y-m-d H:i:s'),
+            'waktu_selesai' => $start->modify('+1 hour')->format('Y-m-d H:i:s'), 'status' => $status,
+        ]);
+    }
+
+    private function editPayload(array $before, DateTimeImmutable $start, string $name): array
+    {
+        return [
+            'booking_version' => MeetingModel::formVersion($before), 'form_token' => 'edit-token',
+            'nama_keg' => $name, 'waktu_mulai' => $start->format('Y-m-d H:i:s'), 'durasi' => '60',
+            'ruangan_id' => (string) $before['ruangan_id'], 'jumlah_peserta' => '4',
+        ];
+    }
+
+    private function action(string $method, int $id, array $payload): void
+    {
+        session()->set([
+            'logged_in' => true, 'is_admin' => true, 'pegawai_id' => 1,
+            'meeting_form_tokens' => ['edit-token' => 'edit:' . $id],
+        ]);
+        $controller = new MeetingController();
+        $request = service('incomingrequest');
+        $request->setGlobal('post', $payload);
+        $controller->initController($request, service('response'), service('logger'));
+        $response = $controller->{$method}($id);
+        $this->assertSame(302, $response->getStatusCode());
+    }
+}

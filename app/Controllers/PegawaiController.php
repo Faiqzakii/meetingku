@@ -77,6 +77,7 @@ class PegawaiController extends Controller
         if (!$data['pegawai']) {
             return redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan');
         }
+        $data['revision'] = PegawaiModel::revision($data['pegawai']);
 
         return view('pegawai/edit', $data);
     }
@@ -87,54 +88,27 @@ class PegawaiController extends Controller
             return redirect()->to('auth/login');
         }
 
-        $existingPegawai = $this->pegawaiModel->find($id);
-        if (!$existingPegawai) {
-            return redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan');
-        }
-
         $input = $this->request->getPost();
-
-        $data = [];
-        $nama = $input['nama'] ?? '';
-        if ($nama && $nama !== $existingPegawai['nama']) {
-            $data['nama'] = $nama;
+        $revision = $input['revision'] ?? '';
+        $data = array_intersect_key($input, array_flip(['nama', 'nip', 'username', 'no_hp', 'is_admin', 'password']));
+        if (($data['password'] ?? '') === '') {
+            unset($data['password']);
         }
 
-        $nip = $input['nip'] ?? '';
-        if ($nip && $nip !== $existingPegawai['nip']) {
-            $data['nip'] = $nip;
-        }
+        $result = $this->pegawaiModel->updateFromRevision((int) $id, is_string($revision) ? $revision : '', $data);
+        $edit = '/pegawai/edit/' . (int) $id;
 
-        $username = $input['username'] ?? '';
-        if ($username && $username !== $existingPegawai['username']) {
-            $data['username'] = $username;
-        }
-
-        $isAdmin = bool_val($input['is_admin'] ?? false);
-        if ($isAdmin !== bool_val($existingPegawai['is_admin'])) {
-            $data['is_admin'] = $isAdmin ? '1' : '0';
-        }
-
-        $no_hp = $input['no_hp'] ?? '';
-        if ($no_hp !== ($existingPegawai['no_hp'] ?? '')) {
-            $data['no_hp'] = $no_hp;
-        }
-
-        if ($password = ($input['password'] ?? false)) {
-            $data['password'] = $password;
-        }
-
-        if (empty($data)) {
-            return redirect()->to('/pegawai')->with('success', 'Tidak ada perubahan pada data pegawai');
-        }
-
-        if ($this->pegawaiModel->update($id, $data) === false) {
-            return redirect()->back()
+        return match ($result) {
+            'updated' => redirect()->to('/pegawai')->with('success', 'Pegawai berhasil diupdate'),
+            'unchanged' => redirect()->to('/pegawai')->with('success', 'Tidak ada perubahan pada data pegawai'),
+            'missing' => redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan'),
+            'stale' => redirect()->to($edit)
+                ->with('errors', ['revision' => 'Data pegawai sudah berubah. Periksa data terbaru sebelum menyimpan kembali.']),
+            'invalid' => redirect()->to($edit)
                 ->with('errors', $this->pegawaiModel->errors())
-                ->withInput();
-        }
-
-        return redirect()->to('/pegawai')->with('success', 'Pegawai berhasil diupdate');
+                ->withInput(),
+            default => redirect()->to($edit)->with('errors', ['save' => 'Data pegawai tidak dapat disimpan.']),
+        };
     }
 
     public function delete($id = null)
@@ -143,11 +117,15 @@ class PegawaiController extends Controller
             return redirect()->to('auth/login');
         }
 
-        if ($this->pegawaiModel->delete($id) === false) {
-            return redirect()->back()->with('error', 'Gagal menghapus pegawai');
-        }
-
-        return redirect()->to('/pegawai')->with('success', 'Pegawai berhasil dihapus');
+        return match ($this->pegawaiModel->deleteWithoutActiveBookings((int) $id)) {
+            'deleted' => redirect()->to('/pegawai')->with('success', 'Pegawai berhasil dihapus'),
+            'missing' => redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan'),
+            'bookings' => redirect()->to('/pegawai')->with(
+                'error',
+                'Pegawai masih memiliki pemesanan aktif. Batalkan pemesanan atau alihkan ke pegawai lain sebelum menghapus akun.',
+            ),
+            default => redirect()->to('/pegawai')->with('error', 'Gagal menghapus pegawai'),
+        };
     }
 
     public function import()

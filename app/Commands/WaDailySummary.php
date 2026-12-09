@@ -2,6 +2,7 @@
 
 namespace App\Commands;
 
+use App\Libraries\MeetingNotice;
 use App\Libraries\WaDailySummaryFormatter;
 use App\Models\MeetingModel;
 use App\Models\WaMessageQueueModel;
@@ -11,8 +12,6 @@ use DateTimeImmutable;
 
 class WaDailySummary extends BaseCommand
 {
-    private const DEFAULT_GROUP_ID = '120363425375670792@g.us';
-
     protected $group = 'WhatsApp';
     protected $name = 'wa:daily-summary';
     protected $description = 'Enqueue daily meeting summary to WhatsApp group once per day.';
@@ -27,7 +26,7 @@ class WaDailySummary extends BaseCommand
         return $this->enqueue(
             new DateTimeImmutable(),
             $params['date'] ?? (array_key_exists('date', $params) ? '' : null),
-            $params['group'] ?? null,
+            $params['group'] ?? (array_key_exists('group', $params) ? '' : null),
             array_key_exists('force', $params),
         );
     }
@@ -38,6 +37,7 @@ class WaDailySummary extends BaseCommand
         ?string $groupId = null,
         bool $force = false,
     ): int {
+        $automatic = $date === null && $groupId === null && !$force;
         $sendDay = $now->format('Y-m-d');
         $date ??= $now->modify('+1 day')->format('Y-m-d');
         $agendaDate = preg_match('/^[1-9]\d{3}-\d{2}-\d{2}$/D', $date)
@@ -49,7 +49,13 @@ class WaDailySummary extends BaseCommand
             return EXIT_ERROR;
         }
 
-        $groupId ??= (string) env('WA_DAILY_SUMMARY_GROUP_ID', self::DEFAULT_GROUP_ID);
+        $groupId ??= self::configuredGroupId();
+        if (!MeetingNotice::isGroup($groupId)) {
+            CLI::error('Set WA_DAILY_SUMMARY_GROUP_ID or use --group with a valid WhatsApp group ID.');
+
+            return EXIT_ERROR;
+        }
+
         $queue = new WaMessageQueueModel();
         if (!$force && $queue->hasDailySummary($sendDay)) {
             CLI::write('Daily summary already queued today (' . $sendDay . ')');
@@ -58,11 +64,16 @@ class WaDailySummary extends BaseCommand
         }
 
         $message = WaDailySummaryFormatter::format($date, (new MeetingModel())->getDailyAgenda($date));
-        $queueId = $queue->enqueueDailySummary($sendDay, $groupId, $date, $message, $force);
+        $queueId = $queue->enqueueDailySummary($sendDay, $groupId, $date, $message, $force, $automatic);
         CLI::write($queueId === null
             ? 'Daily summary already queued today (' . $sendDay . ')'
             : 'Daily summary queued: ' . $queueId);
 
         return EXIT_SUCCESS;
+    }
+
+    public static function configuredGroupId(): string
+    {
+        return trim((string) env('WA_DAILY_SUMMARY_GROUP_ID', ''));
     }
 }

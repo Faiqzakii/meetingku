@@ -21,6 +21,7 @@
         <form action="<?= base_url('meeting/update/' . $meeting['id']) ?>" method="POST" class="card-section js-validated" id="editMeetingForm" novalidate>
             <?= csrf_field() ?>
             <input type="hidden" name="form_token" value="<?= esc($formToken, 'attr') ?>">
+            <input type="hidden" name="booking_version" value="<?= esc(\App\Models\MeetingModel::formVersion($meeting), 'attr') ?>">
             <div class="form-grid">
                 <div class="field col-span-2">
                     <label class="field-label" for="nama_keg">Nama kegiatan</label>
@@ -38,7 +39,7 @@
                             <option value="<?= esc($r['id'], 'attr') ?>"
                                     data-tipe="<?= esc($r['tipe'], 'attr') ?>"
                                     <?= $r['id'] == $meeting['ruangan_id'] ? 'selected' : '' ?>>
-                                <?= esc($r['nama_ruangan']) ?> (<?= esc($r['tipe']) ?>)
+                                <?= esc($r['nama_ruangan']) ?> (<?= esc($r['tipe']) ?><?= bool_val($r['is_active']) ? '' : ', nonaktif' ?>)
                             </option>
                         <?php endforeach; ?>
                     </select>

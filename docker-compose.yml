@@ -55,6 +55,8 @@ services:
       GOWA_USERNAME: ${GOWA_USERNAME:?Set GOWA_USERNAME in your environment}
       GOWA_PASSWORD: ${GOWA_PASSWORD:?Set GOWA_PASSWORD in your environment}
       GOWA_DEVICE_ID: ${GOWA_DEVICE_ID:-Meetingku}
+      MEETING_NOTIFICATION_GROUP_ID: ${MEETING_NOTIFICATION_GROUP_ID:-120363425375670792@g.us}
+      WA_DAILY_SUMMARY_GROUP_ID: ${WA_DAILY_SUMMARY_GROUP_ID:-120363425375670792@g.us}
       zoom.enabled: ${ZOOM_ENABLED:-false}
       zoom.account_id: ${ZOOM_ACCOUNT_ID:-}
       zoom.client_id: ${ZOOM_CLIENT_ID:-}
@@ -90,6 +92,8 @@ services:
       GOWA_USERNAME: ${GOWA_USERNAME:?Set GOWA_USERNAME in your environment}
       GOWA_PASSWORD: ${GOWA_PASSWORD:?Set GOWA_PASSWORD in your environment}
       GOWA_DEVICE_ID: ${GOWA_DEVICE_ID:-Meetingku}
+      MEETING_NOTIFICATION_GROUP_ID: ${MEETING_NOTIFICATION_GROUP_ID:-120363425375670792@g.us}
+      WA_DAILY_SUMMARY_GROUP_ID: ${WA_DAILY_SUMMARY_GROUP_ID:-120363425375670792@g.us}
       zoom.enabled: ${ZOOM_ENABLED:-false}
       zoom.account_id: ${ZOOM_ACCOUNT_ID:-}
       zoom.client_id: ${ZOOM_CLIENT_ID:-}

@@ -20,7 +20,7 @@ class AdminFilter implements FilterInterface
         }
 
         // Then check if user is admin
-        if (!$session->get('is_admin')) {
+        if ($session->get('is_admin') !== true) {
             log_message('warning', 'Admin access denied for user ID: ' . (string) $session->get('pegawai_id'));
             
             // If AJAX request, return JSON response

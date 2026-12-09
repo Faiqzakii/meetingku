@@ -6,19 +6,21 @@ use App\Models\MeetingModel;
 use App\Models\RuanganModel;
 use App\Models\PegawaiModel;
 use App\Models\WaMessageQueueModel;
+use App\Libraries\ManagedZoom;
+use App\Libraries\MeetingNotice;
 use App\Libraries\ZoomLibrary;
 use CodeIgniter\Controller;
 use CodeIgniter\Database\BaseBuilder;
 use DateTimeImmutable;
+use RuntimeException;
 
 class MeetingController extends Controller
 {
-    private const WHATSAPP_GROUP_ID = '120363425375670792@g.us';
-
     protected $meetingModel;
     protected $ruanganModel;
     protected $pegawaiModel;
     protected $zoomLibrary;
+    private ManagedZoom $managedZoom;
 
     public function __construct()
     {
@@ -26,6 +28,7 @@ class MeetingController extends Controller
         $this->ruanganModel = new RuanganModel();
         $this->pegawaiModel = new PegawaiModel();
         $this->zoomLibrary  = new ZoomLibrary();
+        $this->managedZoom = new ManagedZoom(null, $this->zoomLibrary);
     }
 
     protected function isAdmin()
@@ -53,6 +56,18 @@ class MeetingController extends Controller
         unset($tokens[$token]);
         session()->set('meeting_form_tokens', $tokens);
         return true;
+    }
+
+    private function matchesBookingVersion(array $meeting): bool
+    {
+        $version = $this->request->getPost('booking_version');
+
+        return is_string($version) && hash_equals(MeetingModel::formVersion($meeting), $version);
+    }
+
+    private function emptyZoomFields(): array
+    {
+        return array_fill_keys(['zoom_meeting_id', 'zoom_source_meeting_id', 'zoom_join_url', 'zoom_start_url', 'start_token'], null);
     }
 
     // ── Shared meeting data helpers ─────────────────────────────────
@@ -88,6 +103,9 @@ class MeetingController extends Controller
             }
             $end = $parsed->modify("+$minutes minutes");
         }
+        if ($end <= $parsed) {
+            return [$start, ''];
+        }
         return [$start, $end->format('Y-m-d H:i:s')];
     }
 
@@ -95,7 +113,7 @@ class MeetingController extends Controller
     {
         $rules = [
             'nama_keg' => 'required|min_length[3]|max_length[100]',
-            'ruangan_id' => 'required|integer|is_not_unique[ruangan.id]',
+            'ruangan_id' => 'required|integer',
             'waktu_mulai' => 'required|valid_date[Y-m-d H:i:s]',
             'waktu_selesai' => 'required|valid_date[Y-m-d H:i:s]',
         ];
@@ -127,43 +145,18 @@ class MeetingController extends Controller
         return $fasilitas ? json_encode($fasilitas) : null;
     }
 
-    protected function notifyGroupWhatsApp(
-        array $data,
-        string $header,
-        string $kind,
-        int $meetingId,
-        ?string $scheduledAt = null
-    ): void {
-        try {
-            if (!env('whatsapp.enabled', true)) {
-                return;
-            }
-
-            $ruangan = $this->ruanganModel->find($data['ruangan_id']);
-            $pegawai = $this->pegawaiModel->find($data['pegawai_id']);
-
-            $namaKegiatan = $data['nama_keg'];
-            $tempat       = ($ruangan['nama_ruangan'] ?? '') . ' - ' . ($ruangan['tipe'] ?? '');
-            $waktu        = date('d M Y H:i', strtotime($data['waktu_mulai'])) . ' - ' . date('H:i', strtotime($data['waktu_selesai']));
-            $oleh         = $pegawai['nama'] ?? '';
-            $jmlPeserta   = $data['jumlah_peserta'] ?? '';
-            $fasilitasStr = $data['fasilitas'] ? implode(', ', json_decode($data['fasilitas'], true) ?? []) : '-';
-
-            $message = "*[Meetingku]*\n"
-                . "{$header}\n\n"
-                . "*Nama Kegiatan*: {$namaKegiatan}\n"
-                . "*Tempat*: {$tempat}\n"
-                . "*Jumlah Peserta*: {$jmlPeserta}\n"
-                . "*Waktu*: {$waktu}\n"
-                . "*Fasilitas*: {$fasilitasStr}\n"
-                . "*Oleh*: {$oleh}";
-
-            $this->sendWhatsAppToGroup($message, [
-                'meta_kind'       => $kind,
-                'meta_meeting_id' => $meetingId,
-            ], $scheduledAt);
-        } catch (\Throwable $tex) {
-            log_message('error', 'WhatsApp notify exception: ' . $tex->getMessage());
+    private function queueNewMeeting(array $meeting, array $room): void
+    {
+        if (!env('whatsapp.enabled', true)) {
+            return;
+        }
+        $employee = empty($meeting['pegawai_id']) ? null : $this->pegawaiModel->find($meeting['pegawai_id']);
+        if (!$this->sendWhatsAppToGroup(
+            MeetingNotice::newMessage($meeting, $room, $employee),
+            ['meta_kind' => 'new_meeting', 'meta_meeting_id' => $meeting['id']],
+            $this->scheduleNewMeetingGroupNotification($meeting['waktu_mulai']),
+        )) {
+            throw new RuntimeException('Could not queue the new meeting notice.');
         }
     }
 
@@ -176,49 +169,34 @@ class MeetingController extends Controller
         string $waktuMulai,
         ?int $now = null
     ): string {
-        $now = $now ?? time();
-        $meetingTs  = strtotime($waktuMulai);
-        $hMinusTwo  = strtotime('-2 days', strtotime(date('Y-m-d 09:00:00', $meetingTs)));
-        $scheduleTs = max($now, $hMinusTwo);
-
-        return date('Y-m-d H:i:s', $scheduleTs);
+        return MeetingNotice::scheduledAt($waktuMulai, $now);
     }
 
-    /**
-     * Edit notif only goes out once the matching new-meeting notif has
-     * actually been sent (status='sent' on the queue row) AND we are inside
-     * the H-2..meeting-end window. Pre-H-2 edits are silent — the new
-     * notif itself will carry the updated payload at H-2.
-     */
-    protected function isEditGroupNotificationEligible(
-        int $meetingId,
-        string $waktuMulai,
-        string $waktuSelesai,
-        ?int $now = null
-    ): bool {
-        $now   = $now ?? time();
-        $start = strtotime($waktuMulai);
-        $end   = strtotime($waktuSelesai);
-        if ($start === false || $end === false || $now >= $end) {
-            return false;
+    private function mayHaveAnnounced(int $meetingId): bool
+    {
+        return db_connect()->table('wa_message_queue')->select('id')
+            ->where('meta_kind', 'new_meeting')->where('meta_meeting_id', $meetingId)
+            ->where('to_number', MeetingNotice::groupId())
+            ->whereIn('status', ['sent', 'processing', 'needs_review'])
+            ->get(1)->getRowArray() !== null;
+    }
+
+    private function refreshGroupNotices(array $before, array $after, array $room): void
+    {
+        if (!env('whatsapp.enabled', true) || strtotime($after['waktu_selesai']) <= time()
+            || in_array($after['status'], ['rejected', 'cancelled'], true)) {
+            return;
         }
-
-        $hMinusTwo = strtotime('-2 days', strtotime(date('Y-m-d 09:00:00', $start)));
-        if ($now < $hMinusTwo) {
-            return false;
+        $id = (int) $after['id'];
+        $employee = empty($after['pegawai_id']) ? null : $this->pegawaiModel->find($after['pegawai_id']);
+        (new WaMessageQueueModel())->refreshPendingNewNotice(
+            $id,
+            MeetingNotice::newMessage($after, $room, $employee),
+            $this->scheduleNewMeetingGroupNotification($after['waktu_mulai']),
+        );
+        if ($this->mayHaveAnnounced($id)) {
+            $this->notifyGroupEditIfChanged($before, $after, $id);
         }
-
-        $row = db_connect()
-            ->table('wa_message_queue')
-            ->select('id')
-            ->where('meta_kind', 'new_meeting')
-            ->where('meta_meeting_id', $meetingId)
-            ->where('status', 'sent')
-            ->limit(1)
-            ->get()
-            ->getRowArray();
-
-        return $row !== null;
     }
 
     /**
@@ -235,7 +213,7 @@ class MeetingController extends Controller
             $diff[] = ['label' => 'Nama Kegiatan', 'before' => (string) ($before['nama_keg'] ?? '-'), 'after' => (string) ($after['nama_keg'] ?? '-')];
         }
 
-        if (($before['jumlah_peserta'] ?? null) !== ($after['jumlah_peserta'] ?? null)) {
+        if ((string) ($before['jumlah_peserta'] ?? '') !== (string) ($after['jumlah_peserta'] ?? '')) {
             $diff[] = [
                 'label' => 'Jumlah Peserta',
                 'before' => (string) ($before['jumlah_peserta'] ?? '-'),
@@ -256,12 +234,15 @@ class MeetingController extends Controller
             $diff[] = ['label' => 'Waktu', 'before' => $beforeWaktu, 'after' => $afterWaktu];
         }
 
-        if (($before['ruangan_id'] ?? null) !== ($after['ruangan_id'] ?? null)) {
+        if ((string) ($before['ruangan_id'] ?? '') !== (string) ($after['ruangan_id'] ?? '')) {
             $diff[] = [
                 'label' => 'Ruangan',
                 'before' => $this->resolveRuanganLabel($before['ruangan_id'] ?? null),
                 'after'  => $this->resolveRuanganLabel($after['ruangan_id'] ?? null),
             ];
+        }
+        if (($before['status'] ?? null) !== ($after['status'] ?? null)) {
+            $diff[] = ['label' => 'Status', 'before' => (string) ($before['status'] ?? '-'), 'after' => (string) ($after['status'] ?? '-')];
         }
 
         $beforeFasilitas = $this->normalizeFasilitasForDisplay($before['fasilitas'] ?? null);
@@ -326,10 +307,14 @@ class MeetingController extends Controller
             $pegawai['nama'] ?? null
         );
 
-        $this->sendWhatsAppToGroup($message, [
-            'meta_kind'       => 'edit_meeting',
+        (new WaMessageQueueModel())->supersedePendingNotices($meetingId, ['edit_meeting']);
+        if (!$this->sendWhatsAppToGroup($message, [
+            'meta_kind' => 'edit_meeting',
             'meta_meeting_id' => $meetingId,
-        ]);
+            'meta_revision' => MeetingNotice::revision($after, 'edit_meeting'),
+        ])) {
+            throw new RuntimeException('Could not queue the meeting edit notice.');
+        }
     }
 
     protected function formatWaktuRange(?string $mulai, ?string $selesai): string
@@ -343,7 +328,7 @@ class MeetingController extends Controller
             return '-';
         }
 
-        return date('d M Y H:i', $start) . ' - ' . date('H:i', $end);
+        return date('d M Y H:i', $start) . ' - ' . date(date('Y-m-d', $start) === date('Y-m-d', $end) ? 'H:i' : 'd M Y H:i', $end);
     }
 
     protected function resolveRuanganLabel($ruanganId): string
@@ -377,7 +362,7 @@ class MeetingController extends Controller
     // ── Zoom / WhatsApp helpers ─────────────────────────────────────
     protected function sendWhatsAppToGroup(string $message, array $meta = [], ?string $scheduledAt = null): bool
     {
-        return $this->sendWhatsAppMessage(self::WHATSAPP_GROUP_ID, $message, $meta, $scheduledAt);
+        return $this->sendWhatsAppMessage(MeetingNotice::groupId(), $message, $meta, $scheduledAt);
     }
 
 
@@ -453,13 +438,7 @@ class MeetingController extends Controller
 
     private function isZoomHostSource(array $meeting): bool
     {
-        if (empty($meeting['zoom_meeting_id']) || !empty($meeting['zoom_source_meeting_id']) || empty($meeting['zoom_start_url'])) {
-            return false;
-        }
-
-        // Older manual replacements could leave a start URL for a different provider meeting.
-        $path = parse_url($meeting['zoom_start_url'], PHP_URL_PATH);
-        return is_string($path) && trim($path, '/') === 's/' . $meeting['zoom_meeting_id'];
+        return ManagedZoom::isManagedRoot($meeting);
     }
 
     private function zoomHostSource(array $meeting): ?array
@@ -471,15 +450,14 @@ class MeetingController extends Controller
         return $root !== null && $this->isZoomHostSource($root) ? $root : null;
     }
 
-    private function deleteDetachedZoom(array $meeting): void
+    private function finishZoomRemoval(array $meeting): bool
     {
-        if (!$this->isZoomHostSource($meeting) || $this->meetingModel->hasOtherZoomBookings($meeting)) {
-            return;
-        }
         try {
-            $this->zoomLibrary->deleteMeeting($meeting['zoom_meeting_id']);
+            return $this->managedZoom->remove($meeting);
         } catch (\Throwable $e) {
-            log_message('error', 'Failed to delete Zoom meeting: ' . $e->getMessage());
+            log_message('error', 'Managed Zoom cleanup failed: ' . $e->getMessage());
+
+            return false;
         }
     }
 
@@ -539,6 +517,7 @@ class MeetingController extends Controller
             'canManage' => $canManage,
         ];
         if ($canManage) {
+            $props['bookingVersion'] = MeetingModel::formVersion($meeting);
             $props['waktu_mulai_ts'] = strtotime($meeting['waktu_mulai']);
             $props['waktu_selesai_ts'] = strtotime($meeting['waktu_selesai']);
             $props['zoom_join_url'] = $meeting['zoom_join_url'];
@@ -695,10 +674,9 @@ class MeetingController extends Controller
         [$waktuMulai, $waktuSelesai] = $this->resolveTimeRange(true);
 
         $ruanganId = filter_var($this->request->getPost('ruangan_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        $ruangan = $ruanganId !== false ? $this->ruanganModel->find($ruanganId) : null;
-        $isOnline = ($ruangan && $ruangan['tipe'] === 'Online');
-
-        $this->meetingModel->setValidationRules($this->buildValidationRules($isOnline));
+        if ($ruanganId === false) {
+            return redirect()->back()->with('error', 'Pilih ruangan yang aktif.')->withInput();
+        }
 
         $fasilitasJson = $this->resolveFasilitas();
 
@@ -708,33 +686,30 @@ class MeetingController extends Controller
             'fasilitas' => $fasilitasJson,
             'waktu_mulai' => $waktuMulai,
             'waktu_selesai' => $waktuSelesai,
-            'ruangan_id' => $this->request->getPost('ruangan_id'),
+            'ruangan_id' => $ruanganId,
             'pegawai_id' => (int) session()->get('pegawai_id'),
             'status' => 'pending'
         ];
 
-        if (!$this->meetingModel->validate($data)) {
-            return redirect()->back()
-                ->with('errors', $this->meetingModel->errors())
-                ->withInput();
-        }
-
         try {
-            $result = $this->meetingModel->insert($data);
-            if ($result === false) {
-                return redirect()->back()
-                    ->with('error', 'Gagal membuat meeting: ' . implode(', ', $this->meetingModel->errors()))
-                    ->withInput();
-            }
+            $result = $this->meetingModel->writeBooking(function () use ($data, $ruanganId): bool {
+                $room = $this->ruanganModel->lockBookingRoom($ruanganId);
+                if ($room === null) {
+                    return false;
+                }
+                $this->meetingModel->setValidationRules($this->buildValidationRules($room['tipe'] === 'Online'));
+                $id = $this->meetingModel->insert($data);
+                if ($id === false) {
+                    return false;
+                }
+                $this->queueNewMeeting($data + ['id' => (int) $id], $room);
 
-            $meetingId = (int) $result;
-            $this->notifyGroupWhatsApp(
-                $data,
-                'Terdapat pengajuan meeting baru',
-                'new_meeting',
-                $meetingId,
-                $this->scheduleNewMeetingGroupNotification($waktuMulai)
-            );
+                return true;
+            });
+            if (!$result) {
+                return redirect()->back()->with('error', 'Meeting gagal dibuat. Periksa data dan pastikan ruangan masih aktif.')
+                    ->with('errors', $this->meetingModel->errors())->withInput();
+            }
 
             return redirect()->back()->with('success', 'Meeting berhasil dibuat');
         } catch (\Throwable $e) {
@@ -761,6 +736,10 @@ class MeetingController extends Controller
 
         $data['meeting'] = $meeting;
         $data['ruangan'] = $this->ruanganModel->getActiveRooms();
+        $assigned = array_filter($data['ruangan'], static fn (array $room): bool => (int) $room['id'] === (int) $meeting['ruangan_id']);
+        if ($assigned === []) {
+            $data['ruangan'][] = $this->ruanganModel->find($meeting['ruangan_id']);
+        }
         $data['isAdmin'] = $this->isAdmin();
         $data['formToken'] = $this->issueFormToken('edit:' . $meeting['id']);
         return view('meeting/edit', $data);
@@ -782,17 +761,16 @@ class MeetingController extends Controller
             return redirect()->back()->with('error', 'Anda tidak memiliki akses untuk mengupdate meeting ini');
         }
 
-        if (!$this->consumeFormToken('edit:' . $meeting['id'])) {
-            return redirect()->back()->with('error', 'Form tidak valid atau sudah dikirim. Buka kembali halaman edit.')->withInput();
+        if (!$this->matchesBookingVersion($meeting) || !$this->consumeFormToken('edit:' . $meeting['id'])) {
+            return redirect()->to('meeting/edit/' . $meeting['id'])->with('error', 'Meeting sudah berubah atau form telah dikirim. Periksa data terbaru.');
         }
 
         [$waktuMulai, $waktuSelesai] = $this->resolveTimeRange();
 
         $ruanganId = filter_var($this->request->getPost('ruangan_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        $ruangan = $ruanganId !== false ? $this->ruanganModel->find($ruanganId) : null;
-        $isOnline = ($ruangan && $ruangan['tipe'] === 'Online');
-
-        $this->meetingModel->setValidationRules($this->buildValidationRules($isOnline));
+        if ($ruanganId === false) {
+            return redirect()->back()->with('error', 'Pilih ruangan yang aktif.')->withInput();
+        }
 
         $fasilitasJson = $this->resolveFasilitas();
 
@@ -802,88 +780,76 @@ class MeetingController extends Controller
             'fasilitas' => $fasilitasJson,
             'waktu_mulai' => $waktuMulai,
             'waktu_selesai' => $waktuSelesai,
-            'ruangan_id' => $this->request->getPost('ruangan_id'),
+            'ruangan_id' => $ruanganId,
             'last_edited_by' => (int) session()->get('pegawai_id'),
             'last_edited_at' => date('Y-m-d H:i:s'),
         ];
 
-        if (!$this->meetingModel->validate($data)) {
-            return redirect()->back()
-                ->with('errors', $this->meetingModel->errors())
-                ->withInput();
-        }
-
         try {
-            $updated = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting, $data): bool {
-                if (!$this->meetingModel->update($id, $data)) {
+            $result = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting, $data, $ruanganId): string|false {
+                $detach = false;
+                $sync = false;
+                $shared = false;
+                $current = $this->meetingModel->writeBooking(function () use ($id, $meeting, $data, $ruanganId, &$detach, &$sync, &$shared): array|false {
+                    $room = $this->ruanganModel->lockBookingRoom($ruanganId, (int) $meeting['ruangan_id']);
+                    if ($room === null || ($meeting['status'] === 'approved' && $room['tipe'] !== 'Online'
+                        && $this->ruanganModel->hasApprovedOverlap($ruanganId, $data['waktu_mulai'], $data['waktu_selesai'], (int) $id))) {
+                        return false;
+                    }
+                    $this->meetingModel->setValidationRules($this->buildValidationRules($room['tipe'] === 'Online'));
+                    $scheduleChanged = $meeting['waktu_mulai'] !== $data['waktu_mulai'] || $meeting['waktu_selesai'] !== $data['waktu_selesai'];
+                    $shared = !empty($meeting['zoom_meeting_id']) && $this->meetingModel->hasOtherZoomBookings($meeting);
+                    $detach = !empty($meeting['zoom_join_url']) && ($room['tipe'] === 'Offline' || ($shared && $scheduleChanged));
+                    if ($detach) {
+                        if (!$this->meetingModel->detachZoomBooking($meeting, $data + $this->emptyZoomFields())) {
+                            return false;
+                        }
+                        $this->managedZoom->stageRemove($meeting);
+                    } elseif (!$this->meetingModel->update($id, $data)) {
+                        return false;
+                    }
+                    $current = $this->meetingModel->find($id);
+                    $this->refreshGroupNotices($meeting, $current, $room);
+                    $sync = !$detach && !$shared && $this->isZoomHostSource($meeting)
+                        && ($scheduleChanged || $meeting['nama_keg'] !== $current['nama_keg']);
+                    if ($sync) {
+                        $this->managedZoom->stageSync($current);
+                    }
+
+                    return $current;
+                });
+                if ($current === false) {
                     return false;
                 }
-                if ($meeting['waktu_mulai'] !== $data['waktu_mulai'] || $meeting['waktu_selesai'] !== $data['waktu_selesai']
-                    || $meeting['nama_keg'] !== $data['nama_keg']) {
-                    $this->syncZoomOnScheduleChange((int) $id, $meeting, $data);
+                if ($detach && !$this->finishZoomRemoval($meeting)) {
+                    return 'Meeting diperbarui. Penghapusan sesi Zoom lama belum tuntas.';
                 }
-                return true;
+                if ($detach && $shared) {
+                    return 'Meeting diperbarui. Tautan Zoom bersama dilepas dari jadwal ini.';
+                }
+                if ($sync) {
+                    try {
+                        if ($this->managedZoom->sync($current)) {
+                            return 'Meeting diperbarui.' . $this->zoomNoticeResult($current, 'zoom_updated');
+                        }
+                    } catch (\Throwable $e) {
+                        log_message('error', 'Managed Zoom schedule sync failed: ' . $e->getMessage());
+                    }
+
+                    return 'Meeting diperbarui. Jadwal Zoom belum sinkron.';
+                }
+
+                return 'Meeting berhasil diupdate';
             });
-            if (!$updated) {
-                return redirect()->back()
-                    ->with('error', 'Gagal mengupdate meeting: ' . implode(', ', $this->meetingModel->errors()))
-                    ->withInput();
+            if ($result === false) {
+                return redirect()->back()->with('error', 'Meeting gagal diubah. Periksa data, status ruangan, dan bentrok jadwal.')
+                    ->with('errors', $this->meetingModel->errors())->withInput();
             }
 
-            $meetingId = (int) $id;
-            if ($this->isEditGroupNotificationEligible($meetingId, $data['waktu_mulai'], $data['waktu_selesai'])) {
-                $this->notifyGroupEditIfChanged(
-                    array_merge($meeting, ['pegawai_id' => $meeting['pegawai_id']]),
-                    array_merge($data, ['pegawai_id' => $meeting['pegawai_id']]),
-                    $meetingId
-                );
-            } else {
-                log_message('info', 'Group edit notif skipped for meeting ' . $meetingId . ' (new-meeting notif not yet sent or outside H-2 window)');
-            }
-
-            return redirect()->to('/upcoming')->with('success', 'Meeting berhasil diupdate');
+            return redirect()->to('/upcoming')->with('success', $result);
         } catch (\Exception $e) {
             log_message('error', 'Meeting update failed: ' . $e->getMessage());
             return redirect()->back()->with('error', 'Gagal mengupdate meeting. Muat ulang halaman dan coba lagi.')->withInput();
-        }
-    }
-
-    protected function syncZoomOnScheduleChange(int $id, array $meeting, array $data): void
-    {
-        if (!$this->isZoomHostSource($meeting) || $this->meetingModel->hasOtherZoomBookings($meeting)) {
-            return;
-        }
-
-        try {
-            $startTimestamp = strtotime($data['waktu_mulai']);
-            $endTimestamp   = strtotime($data['waktu_selesai']);
-            $duration       = max(30, (int) round(($endTimestamp - $startTimestamp) / 60));
-            $startTimeISO   = date('Y-m-d\TH:i:s', $startTimestamp);
-
-            $updated = $this->zoomLibrary->updateMeeting($meeting['zoom_meeting_id'], [
-                'topic'      => $data['nama_keg'],
-                'start_time' => $startTimeISO,
-                'duration'   => $duration,
-            ]);
-
-            if ($updated) {
-                $zoomData = $this->zoomLibrary->getMeeting($meeting['zoom_meeting_id']);
-                if ($zoomData) {
-                    $this->meetingModel->setValidationRules([]);
-                    $this->meetingModel->update($id, [
-                        'zoom_start_url' => $zoomData['start_url'],
-                        'zoom_join_url'  => $zoomData['join_url'],
-                    ]);
-                    $meeting['zoom_join_url']  = $zoomData['join_url'];
-                    $meeting['zoom_start_url'] = $zoomData['start_url'];
-                }
-                $meeting['waktu_mulai']   = $data['waktu_mulai'];
-                $meeting['waktu_selesai'] = $data['waktu_selesai'];
-                $meeting['nama_keg']      = $data['nama_keg'];
-                $this->sendWhatsAppToPegawai($meeting, 'zoom_updated');
-            }
-        } catch (\Throwable $ze) {
-            log_message('error', 'Failed to update Zoom meeting: ' . $ze->getMessage());
         }
     }
 
@@ -902,16 +868,29 @@ class MeetingController extends Controller
         if (!$this->isAdmin() && (int) $meeting['pegawai_id'] !== $currentPegawaiId) {
             return redirect()->back()->with('error', 'Anda tidak memiliki akses untuk menghapus meeting ini');
         }
+        if (!$this->matchesBookingVersion($meeting)) {
+            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum menghapus.');
+        }
 
         try {
-            $deleted = $this->meetingModel->withZoomWrite($meeting, null, function () use ($meeting): bool {
-                if (!$this->meetingModel->detachZoomBooking($meeting)) {
+            $result = $this->meetingModel->withZoomWrite($meeting, null, function () use ($meeting): string|false {
+                $deleted = $this->meetingModel->writeBooking(function () use ($meeting): bool {
+                    if (!$this->meetingModel->detachZoomBooking($meeting)) {
+                        return false;
+                    }
+                    $this->managedZoom->stageRemove($meeting);
+
+                    return true;
+                });
+                if (!$deleted) {
                     return false;
                 }
-                $this->deleteDetachedZoom($meeting);
-                return true;
+
+                return $this->finishZoomRemoval($meeting)
+                    ? 'Meeting berhasil dihapus'
+                    : 'Meeting dihapus. Penghapusan sesi Zoom lama belum tuntas.';
             });
-            if (!$deleted) {
+            if ($result === false) {
                 return redirect()->back()->with('error', 'Gagal menghapus meeting.');
             }
         } catch (\Throwable $e) {
@@ -919,7 +898,7 @@ class MeetingController extends Controller
             return redirect()->back()->with('error', 'Gagal menghapus meeting.');
         }
 
-        return redirect()->back()->with('success', 'Meeting berhasil dihapus');
+        return redirect()->back()->with('success', $result);
     }
 
     public function updateStatus($id = null)
@@ -939,8 +918,14 @@ class MeetingController extends Controller
             }
         }
 
-        if (!in_array($status, ['approved', 'rejected', 'pending', 'cancelled'])) {
+        if (!in_array($status, ['approved', 'rejected', 'pending', 'cancelled'], true)) {
             return redirect()->back()->with('error', 'Status tidak valid');
+        }
+        if (!$this->matchesBookingVersion($meeting)) {
+            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum mengubah status.');
+        }
+        if ($status === $meeting['status']) {
+            return redirect()->back();
         }
 
         try {
@@ -954,34 +939,66 @@ class MeetingController extends Controller
                 'status_changed_at' => date('Y-m-d H:i:s'),
             ];
 
-            $detach = in_array($status, ['rejected', 'cancelled'], true) && !empty($meeting['zoom_join_url']);
-            if ($detach) {
-                $updateData['zoom_meeting_id'] = null;
-                $updateData['zoom_source_meeting_id'] = null;
-                $updateData['zoom_join_url'] = null;
-                $updateData['zoom_start_url'] = null;
-                $updateData['start_token'] = null;
-            }
-            $result = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting, $detach, $updateData): bool {
-                if (!$detach) {
-                    return $this->meetingModel->update($id, $updateData);
-                }
-                if (!$this->meetingModel->detachZoomBooking($meeting, $updateData)) {
+            $inactive = in_array($status, ['rejected', 'cancelled'], true);
+            $detach = $inactive && !empty($meeting['zoom_join_url']);
+            $result = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting, $inactive, $detach, $updateData): string|false {
+                $updated = $this->meetingModel->writeBooking(function () use ($id, $meeting, $inactive, $detach, $updateData): bool {
+                    $room = null;
+                    if (!$inactive) {
+                        $roomId = (int) $meeting['ruangan_id'];
+                        $room = $this->ruanganModel->lockBookingRoom($roomId);
+                        if ($room === null || strtotime($meeting['waktu_selesai']) <= time()
+                            || ($updateData['status'] === 'approved' && $room['tipe'] !== 'Online'
+                                && $this->ruanganModel->hasApprovedOverlap($roomId, $meeting['waktu_mulai'], $meeting['waktu_selesai'], (int) $id))) {
+                            return false;
+                        }
+                    }
+                    if ($detach) {
+                        if (!$this->meetingModel->detachZoomBooking($meeting, $updateData + $this->emptyZoomFields())) {
+                            return false;
+                        }
+                        $this->managedZoom->stageRemove($meeting);
+                    } elseif (!$this->meetingModel->update($id, $updateData)) {
+                        return false;
+                    }
+                    $current = $this->meetingModel->find($id);
+                    if ($inactive) {
+                        $announced = $this->mayHaveAnnounced((int) $id);
+                        (new WaMessageQueueModel())->cancelPendingForMeeting((int) $id);
+                        if ($announced && env('whatsapp.enabled', true) && strtotime($current['waktu_selesai']) > time()
+                            && !$this->sendWhatsAppToGroup("*[Meetingku]*\nMeeting {$current['status']}: {$current['nama_keg']}\n"
+                                . $this->formatWaktuRange($current['waktu_mulai'], $current['waktu_selesai']), [
+                                    'meta_kind' => 'meeting_cancelled',
+                                    'meta_meeting_id' => $id,
+                                    'meta_revision' => MeetingNotice::revision($current, 'meeting_cancelled'),
+                                ])) {
+                            throw new RuntimeException('Could not queue the meeting status notice.');
+                        }
+                        if ($detach) {
+                            $this->sendWhatsAppToPegawai($current, 'cancelled');
+                        }
+                    } elseif (in_array($meeting['status'], ['rejected', 'cancelled'], true)) {
+                        (new WaMessageQueueModel())->supersedePendingNotices((int) $id, ['meeting_cancelled', 'cancelled']);
+                        $this->queueNewMeeting($current, $room);
+                    } else {
+                        $this->refreshGroupNotices($meeting, $current, $room);
+                    }
+
+                    return true;
+                });
+                if (!$updated) {
                     return false;
                 }
-                $this->deleteDetachedZoom($meeting);
-                return true;
+                $message = 'Status meeting berhasil diupdate menjadi ' . strtoupper($updateData['status']);
+
+                return !$detach || $this->finishZoomRemoval($meeting)
+                    ? $message : $message . '. Penghapusan sesi Zoom lama belum tuntas.';
             });
             if ($result === false) {
-                return redirect()->back()
-                    ->with('error', 'Gagal mengupdate status meeting: ' . implode(', ', $this->meetingModel->errors()));
-            }
-            if ($detach) {
-                $this->sendWhatsAppToPegawai($meeting, 'cancelled');
+                return redirect()->back()->with('error', 'Status gagal diubah. Periksa ruangan dan jadwal meeting.');
             }
 
-            return redirect()->back()
-                ->with('success', 'Status meeting berhasil diupdate menjadi ' . strtoupper($status));
+            return redirect()->back()->with('success', $result);
         } catch (\Exception $e) {
             log_message('error', 'Meeting status update failed: ' . $e->getMessage());
             return redirect()->back()->with('error', 'Gagal mengupdate status meeting. Muat ulang halaman dan coba lagi.');
@@ -998,12 +1015,15 @@ class MeetingController extends Controller
         if (!$meeting) {
             return redirect()->back()->with('error', 'Meeting tidak ditemukan');
         }
+        if (!$this->matchesBookingVersion($meeting)) {
+            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum membuat Zoom.');
+        }
 
         if ($meeting['status'] !== 'approved') {
             return redirect()->back()->with('error', 'Meeting harus disetujui terlebih dahulu');
         }
 
-        if (strtotime($meeting['waktu_selesai']) < time()) {
+        if (strtotime($meeting['waktu_selesai']) <= time()) {
             return redirect()->back()->with('error', 'Tidak bisa membuat Zoom — meeting sudah selesai/lewat');
         }
 
@@ -1021,36 +1041,21 @@ class MeetingController extends Controller
         }
 
         try {
-            $startTimestamp = strtotime($meeting['waktu_mulai']);
-            $endTimestamp   = strtotime($meeting['waktu_selesai']);
-            $duration       = max(30, (int) round(($endTimestamp - $startTimestamp) / 60));
-            $startTimeISO   = date('Y-m-d\TH:i:s', $startTimestamp);
+            $notice = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting): ?string {
+                $fields = $this->managedZoom->create($meeting, function (array $fields) use ($id): bool {
+                    $this->meetingModel->setValidationRules([]);
 
-            $zoom = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting, $startTimeISO, $duration): ?array {
-                $result = $this->zoomLibrary->createMeeting(
-                    $meeting['nama_keg'],
-                    $startTimeISO,
-                    $duration,
-                    'Meeting: ' . $meeting['nama_keg'],
-                );
-                if (!$result) {
+                    return $this->meetingModel->update($id, array_replace($fields, ['start_token' => $this->generateStartToken()]));
+                });
+                if ($fields === null) {
                     return null;
                 }
-                $fields = [
-                    'zoom_meeting_id' => $result['id'],
-                    'zoom_join_url' => $result['join_url'],
-                    'zoom_start_url' => $result['start_url'],
-                    'start_token' => $this->generateStartToken(),
-                ];
-                $this->meetingModel->setValidationRules([]);
-                return $this->meetingModel->update($id, $fields) ? $fields : null;
-            });
-            if ($zoom === null) {
-                return redirect()->back()->with('error', 'Gagal membuat atau menyimpan Zoom meeting. Periksa konfigurasi Zoom API.');
-            }
-            $meeting = array_replace($meeting, $zoom);
 
-            $this->sendWhatsAppToPegawai($meeting, 'zoom_created');
+                return $this->zoomNoticeResult($this->meetingModel->find($id), 'zoom_created');
+            });
+            if ($notice === null) {
+                return redirect()->back()->with('error', 'Zoom belum terhubung. Periksa zoom:reconcile list sebelum mencoba lagi.');
+            }
 
             $conflicts = $this->meetingModel->getConflictingZoomMeetings(
                 $meeting['waktu_mulai'],
@@ -1058,7 +1063,7 @@ class MeetingController extends Controller
                 (int) $id
             );
 
-            $successMsg = 'Zoom meeting berhasil dibuat dan link telah dikirim';
+            $successMsg = 'Zoom meeting berhasil dibuat.' . $notice;
             if (!empty($conflicts)) {
                 $conflictNames = array_map(fn($c) => $c['nama_keg'], $conflicts);
                 $successMsg .= '. ⚠️ PERHATIAN: Ada Zoom lain di waktu yang sama: ' . implode(', ', $conflictNames);
@@ -1081,6 +1086,9 @@ class MeetingController extends Controller
         $meeting = $this->meetingModel->find($id);
         if (!$meeting) {
             return redirect()->back()->with('error', 'Meeting tidak ditemukan');
+        }
+        if (!$this->matchesBookingVersion($meeting)) {
+            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum menyimpan link Zoom.');
         }
 
         if ($meeting['status'] !== 'approved') {
@@ -1116,38 +1124,43 @@ class MeetingController extends Controller
         $zoomMeetingId = $this->extractZoomMeetingIdFromUrl($zoomJoinUrl);
         $sameSession = $zoomMeetingId === ($meeting['zoom_meeting_id'] ?? null);
         try {
-            $updateData = $this->meetingModel->withZoomWrite($meeting, $zoomMeetingId, function () use ($id, $meeting, $zoomJoinUrl, $zoomMeetingId, $sameSession): ?array {
-                $sourceMeeting = $sameSession && empty($meeting['zoom_source_meeting_id'])
-                    ? null
-                    : $this->findSharedZoomSource($zoomMeetingId, (int) $id);
-                $data = $this->buildManualZoomUpdateData($zoomJoinUrl, $zoomMeetingId, $meeting, $sourceMeeting);
-                $updated = $sameSession
-                    ? $this->meetingModel->update($id, $data)
-                    : $this->meetingModel->detachZoomBooking($meeting, $data);
-                return $updated ? $data : null;
+            $message = $this->meetingModel->withZoomWrite($meeting, $zoomMeetingId, function () use ($id, $meeting, $zoomJoinUrl, $zoomMeetingId, $sameSession): string|false {
+                $current = $this->meetingModel->writeBooking(function () use ($id, $meeting, $zoomJoinUrl, $zoomMeetingId, $sameSession): array|false {
+                    $sourceMeeting = $sameSession && empty($meeting['zoom_source_meeting_id'])
+                        ? null : $this->findSharedZoomSource($zoomMeetingId, (int) $id);
+                    $data = $this->buildManualZoomUpdateData($zoomJoinUrl, $zoomMeetingId, $meeting, $sourceMeeting);
+                    $updated = $sameSession
+                        ? $this->meetingModel->update($id, $data)
+                        : $this->meetingModel->detachZoomBooking($meeting, $data);
+                    if (!$updated) {
+                        return false;
+                    }
+                    if (!$sameSession) {
+                        $this->managedZoom->stageRemove($meeting);
+                    }
+
+                    return $this->meetingModel->find($id);
+                });
+                if ($current === false) {
+                    return false;
+                }
+                $message = 'Link Zoom manual berhasil disimpan.';
+                $previous = (string) ($meeting['zoom_join_url'] ?? '');
+                if ($previous !== $current['zoom_join_url']) {
+                    $message .= $this->zoomNoticeResult($current, $previous === '' ? 'zoom_manual_created' : 'zoom_manual_updated');
+                }
+                if (!$sameSession && !$this->finishZoomRemoval($meeting)) {
+                    $message .= ' Penghapusan sesi Zoom lama belum tuntas.';
+                }
+
+                return $message;
             });
         } catch (\Exception $e) {
             log_message('error', 'Manual Zoom update failed: ' . $e->getMessage());
             return redirect()->back()->with('error', 'Gagal menyimpan link Zoom manual. Muat ulang halaman dan coba lagi.');
         }
-        $previousJoinUrl = (string) ($meeting['zoom_join_url'] ?? '');
-        $isFirstZoomLink = $previousJoinUrl === '';
-        if ($updateData === null) {
-            return redirect()->back()->with('error', 'Gagal menyimpan link Zoom manual');
-        }
-
-        $meeting['zoom_join_url'] = $updateData['zoom_join_url'];
-        $meeting['zoom_meeting_id'] = $updateData['zoom_meeting_id'];
-        $meeting['start_token'] = $updateData['start_token'];
-
-        if ($isFirstZoomLink) {
-            $this->sendWhatsAppToPegawai($meeting, 'zoom_manual_created');
-            $message = 'Link Zoom manual berhasil disimpan dan dikirim ke pegawai';
-        } elseif ($previousJoinUrl !== $meeting['zoom_join_url']) {
-            $this->sendWhatsAppToPegawai($meeting, 'zoom_manual_updated', $previousJoinUrl);
-            $message = 'Link Zoom manual berhasil diubah dan notifikasi dikirim ke pegawai';
-        } else {
-            $message = 'Link Zoom manual berhasil disimpan';
+        if ($message === false) {
+            return redirect()->back()->with('error', 'Gagal menyimpan link Zoom manual.');
         }
 
         return redirect()->back()->with('success', $message);
@@ -1167,6 +1180,9 @@ class MeetingController extends Controller
         $currentPegawaiId = (int) session()->get('pegawai_id');
         if (!$this->isAdmin() && (int) $meeting['pegawai_id'] !== $currentPegawaiId) {
             return redirect()->back()->with('error', 'Anda tidak memiliki akses');
+        }
+        if ($meeting['status'] !== 'approved') {
+            return redirect()->back()->with('error', 'Meeting tidak dalam status disetujui.');
         }
 
         $meetingEnd = strtotime($meeting['waktu_selesai']);
@@ -1194,7 +1210,7 @@ class MeetingController extends Controller
         } catch (\Exception $e) {
             log_message('error', 'Exception during refreshZoom: ' . $e->getMessage());
             return redirect()->back()
-                ->with('error', 'Gagal refresh Zoom: ' . $e->getMessage());
+                ->with('error', 'Gagal mengambil data Zoom meeting.');
         }
     }
 
@@ -1263,48 +1279,59 @@ class MeetingController extends Controller
         return view('meeting/host_error', ['message' => $message]);
     }
 
-    protected function sendWhatsAppToPegawai(array $meeting, string $type = 'zoom_created', ?string $previousJoinUrl = null): void
+    private function zoomNoticeResult(array $meeting, string $type): string
     {
         try {
-            if (!env('whatsapp.enabled', true)) {
-                return;
-            }
-            $pegawai = $this->pegawaiModel->find($meeting['pegawai_id']);
-            if (!$pegawai) {
-                return;
-            }
-            $ruangan = $this->ruanganModel->find($meeting['ruangan_id']);
-            $namaKegiatan = $meeting['nama_keg'];
-            $tempat = ($ruangan['nama_ruangan'] ?? '') . ' - ' . ($ruangan['tipe'] ?? '');
-            $waktu = date('d M Y H:i', strtotime($meeting['waktu_mulai'])) . ' - ' . date('H:i', strtotime($meeting['waktu_selesai']));
-            if (in_array($type, ['zoom_created', 'zoom_manual_created'], true)) {
-                $title = $type === 'zoom_manual_created' ? "✅ Link Zoom meeting telah tersedia\n\n" : "✅ Pengajuan meeting Anda telah disetujui\n\n";
-                $message = "*[Meetingku]*\n{$title}*Nama Kegiatan*: {$namaKegiatan}\n*Tempat*: {$tempat}\n*Waktu*: {$waktu}\n\n🔗 *Link Join (Peserta)*:\n" . ($meeting['zoom_join_url'] ?? '-');
-                if (!empty($meeting['start_token'])) {
-                    $message .= "\n\n🖥️ *Link Host (H-1 jam)*:\n" . base_url('zoom/start/' . $meeting['start_token']);
-                }
-            } elseif ($type === 'zoom_manual_updated') {
-                $message = "*[Meetingku]*\n📝 Detail meeting diperbarui\n\n*Nama Kegiatan*: {$namaKegiatan}\n*Tempat*: {$tempat}\n*Waktu*: {$waktu}\n\n*Perubahan*:\n• *Link Zoom*: " . ($previousJoinUrl ?: '-') . ' → ' . ($meeting['zoom_join_url'] ?? '-') . "\n\n🔗 *Link Join (Peserta)*:\n" . ($meeting['zoom_join_url'] ?? '-');
-                if (!empty($meeting['start_token'])) {
-                    $message .= "\n\n🖥️ *Link Host (H-1 jam)*:\n" . base_url('zoom/start/' . $meeting['start_token']);
-                }
-            } elseif ($type === 'zoom_updated') {
-                $message = "*[Meetingku]*\n📝 Jadwal Zoom meeting telah diubah\n\n*Nama Kegiatan*: {$namaKegiatan}\n*Waktu Baru*: {$waktu}\n\nLink Zoom tetap sama:\n🔗 *Join*: " . ($meeting['zoom_join_url'] ?? '-');
-            } elseif ($type === 'cancelled') {
-                $message = "*[Meetingku]*\n❌ Meeting telah dibatalkan\n\n*Nama Kegiatan*: {$namaKegiatan}\n*Waktu*: {$waktu}\n\nLink Zoom sudah tidak berlaku.";
-            } else {
-                return;
-            }
-            $recipients = !empty($pegawai['no_hp']) ? [$pegawai['no_hp']] : array_filter([(string) env('whatsapp.to')]);
-            foreach ($recipients as $to) {
-                $this->sendWhatsAppMessage($to, $message, [
-                    'meta_kind' => $type,
-                    'meta_meeting_id' => $meeting['id'],
-                ]);
-            }
-        } catch (\Throwable $tex) {
-            log_message('error', 'WhatsApp Zoom notify exception: ' . $tex->getMessage());
+            return $this->sendWhatsAppToPegawai($meeting, $type)
+                ? ' Notifikasi WhatsApp masuk antrean.'
+                : ' Tidak ada notifikasi WhatsApp yang diantrekan.';
+        } catch (\Throwable $e) {
+            log_message('error', 'Could not queue Zoom notification for meeting {id}.', ['id' => $meeting['id']]);
+
+            return ' Notifikasi WhatsApp gagal masuk antrean.';
         }
+    }
+
+    private function sendWhatsAppToPegawai(array $meeting, string $type): bool
+    {
+        if (!env('whatsapp.enabled', true) || empty($meeting['pegawai_id'])) {
+            return false;
+        }
+        $pegawai = $this->pegawaiModel->find($meeting['pegawai_id']);
+        if (empty($pegawai['no_hp'])) {
+            return false;
+        }
+        $ruangan = $this->ruanganModel->find($meeting['ruangan_id']);
+        $namaKegiatan = $meeting['nama_keg'];
+        $tempat = ($ruangan['nama_ruangan'] ?? '') . ' - ' . ($ruangan['tipe'] ?? '');
+        $waktu = $this->formatWaktuRange($meeting['waktu_mulai'], $meeting['waktu_selesai']);
+        if ($type === 'cancelled') {
+            $message = "*[Meetingku]*\n❌ Meeting telah dibatalkan\n\n*Nama Kegiatan*: {$namaKegiatan}\n*Waktu*: {$waktu}\n\nLink Zoom untuk booking ini tidak berlaku.";
+        } else {
+            $title = match ($type) {
+                'zoom_created' => '✅ Pengajuan meeting Anda telah disetujui',
+                'zoom_manual_created' => '✅ Link Zoom meeting telah tersedia',
+                'zoom_manual_updated' => '📝 Link Zoom meeting telah diubah',
+                'zoom_updated' => '📝 Jadwal Zoom meeting telah diubah',
+                default => throw new RuntimeException('Unknown meeting notification type.'),
+            };
+            $message = "*[Meetingku]*\n{$title}\n\n*Nama Kegiatan*: {$namaKegiatan}\n*Tempat*: {$tempat}\n*Waktu*: {$waktu}";
+            $message .= "\n\n🔗 *Link Join (Peserta)*:\n" . ($meeting['zoom_join_url'] ?? '-');
+            if (!empty($meeting['start_token'])) {
+                $message .= "\n\n🖥️ *Link Host (H-1 jam)*:\n" . base_url('zoom/start/' . $meeting['start_token']);
+            }
+        }
+        $queued = $this->sendWhatsAppMessage($pegawai['no_hp'], $message, [
+            'meta_kind' => $type,
+            'meta_meeting_id' => $meeting['id'],
+            'meta_pegawai_id' => $pegawai['id'],
+            'meta_revision' => MeetingNotice::revision($meeting, $type),
+        ]);
+        if (!$queued) {
+            throw new RuntimeException('Could not queue the Zoom notice.');
+        }
+
+        return true;
     }
 
     protected function sendWhatsAppMessage(
@@ -1318,6 +1345,8 @@ class MeetingController extends Controller
             'message'          => $message,
             'meta_kind'        => $meta['meta_kind'] ?? null,
             'meta_meeting_id'  => isset($meta['meta_meeting_id']) ? (int) $meta['meta_meeting_id'] : null,
+            'meta_pegawai_id'  => $meta['meta_pegawai_id'] ?? null,
+            'meta_revision'    => $meta['meta_revision'] ?? null,
             'status'           => 'pending',
             'attempts'         => 0,
             'max_attempts'     => 3,
@@ -1325,7 +1354,7 @@ class MeetingController extends Controller
         ], true);
 
         if ($queueId === false) {
-            log_message('error', 'WhatsApp queue insert failed for ' . $to);
+            log_message('error', 'WhatsApp queue insert failed.');
             return false;
         }
 

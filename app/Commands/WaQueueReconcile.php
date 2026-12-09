@@ -11,12 +11,13 @@ class WaQueueReconcile extends BaseCommand
     protected $group = 'WhatsApp';
     protected $name = 'wa:queue-reconcile';
     protected $description = 'Inspect and resolve messages with an unknown WhatsApp delivery outcome.';
-    protected $usage = 'wa:queue-reconcile [list | show <id> | confirm-sent <id> | confirm-unsent-and-requeue <id>]';
+    protected $usage = 'wa:queue-reconcile [list | show <id> | confirm-sent <id> | confirm-unsent-and-requeue <id> | confirm-unsent-and-cancel <id>]';
     protected $arguments = [
         'list' => 'List up to 50 messages requiring review (default).',
         'show <id>' => 'Show recipient, message, and last attempt for a row requiring review.',
         'confirm-sent <id>' => 'Use only after verifying that the message was sent.',
         'confirm-unsent-and-requeue <id>' => 'Stop the workers first. Use only after verifying that the message was not sent.',
+        'confirm-unsent-and-cancel <id>' => 'Keep a row as cancelled without requeueing it, only after verifying it was not sent.',
     ];
     protected $options = [
         '--after' => 'Continue listing after the supplied queue ID.',
@@ -49,7 +50,7 @@ class WaQueueReconcile extends BaseCommand
         }
 
         $id = filter_var($params[1] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        if ($id === false || !in_array($action, ['show', 'confirm-sent', 'confirm-unsent-and-requeue'], true)) {
+        if ($id === false || !in_array($action, ['show', 'confirm-sent', 'confirm-unsent-and-requeue', 'confirm-unsent-and-cancel'], true)) {
             $this->showHelp();
 
             return EXIT_ERROR;
@@ -57,7 +58,7 @@ class WaQueueReconcile extends BaseCommand
 
         $queue->quarantineExpiredClaims();
         if ($action === 'show') {
-            $row = $queue->select('id, to_number, message, summary_date, processing_at, attempts, last_error')
+            $row = $queue->select('id, to_number, message, meta_kind, meta_meeting_id, meta_pegawai_id, summary_date, processing_at, attempts, last_error')
                 ->where('status', 'needs_review')->find($id);
             if ($row !== null) {
                 CLI::write(json_encode($row, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
@@ -73,8 +74,13 @@ class WaQueueReconcile extends BaseCommand
 
                 return EXIT_ERROR;
             }
-            if ($queue->reconcile($id, $sent, $providerId)) {
-                CLI::write($sent ? "Marked {$id} as sent." : "Requeued {$id} for the worker to recheck.");
+            $cancel = $action === 'confirm-unsent-and-cancel';
+            if ($cancel ? $queue->cancelUnsentReview($id) : $queue->reconcile($id, $sent, $providerId)) {
+                CLI::write(match ($action) {
+                    'confirm-sent' => "Marked {$id} as sent.",
+                    'confirm-unsent-and-cancel' => "Marked {$id} as cancelled without requeueing.",
+                    'confirm-unsent-and-requeue' => "Requeued {$id} for the worker to recheck.",
+                });
 
                 return EXIT_SUCCESS;
             }

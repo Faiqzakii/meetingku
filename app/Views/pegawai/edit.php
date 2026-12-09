@@ -34,6 +34,7 @@
         <form action="<?= base_url('pegawai/update/' . $pegawai['id']) ?>" method="POST" class="stack js-validated" novalidate>
             <?= csrf_field() ?>
             <input type="hidden" name="_method" value="PUT">
+            <input type="hidden" name="revision" value="<?= esc(old('revision', $revision), 'attr') ?>">
 
             <div class="field">
                 <label class="field-label" for="nama">Nama lengkap</label>
@@ -68,9 +69,9 @@
             <div class="field">
                 <label class="field-label" for="username">Username</label>
                 <input class="input" type="text" id="username" name="username" value="<?= esc(old('username', $pegawai['username']), 'attr') ?>" required
-                       minlength="3" maxlength="50"
+                       minlength="3" maxlength="25"
                        data-rule-label="Username"
-                       data-rule-min="3" data-rule-max="50">
+                       data-rule-min="3" data-rule-max="25">
             </div>
 
             <div class="field">

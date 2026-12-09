@@ -18,13 +18,17 @@
 
 <div class="card">
     <div class="card-section">
+        <?php if ($error = session()->getFlashdata('error')): ?>
+            <p role="alert" tabindex="-1" autofocus><?= esc($error) ?></p>
+        <?php endif; ?>
         <form action="<?= base_url('ruangan/update/' . $ruangan['id']) ?>" method="POST" class="stack js-validated" novalidate>
             <?= csrf_field() ?>
 
             <div class="field">
                 <label class="field-label" for="nama_ruangan">Nama ruangan</label>
+                <?php $oldName = old('nama_ruangan', $ruangan['nama_ruangan'], false); ?>
                 <input class="input" type="text" id="nama_ruangan" name="nama_ruangan"
-                       value="<?= esc(old('nama_ruangan', $ruangan['nama_ruangan']), 'attr') ?>" required
+                       value="<?= esc(is_string($oldName) ? $oldName : $ruangan['nama_ruangan'], 'attr') ?>" required
                        minlength="3" maxlength="100"
                        data-rule-label="Nama ruangan"
                        data-rule-min="3" data-rule-max="100">
@@ -40,6 +44,7 @@
                 </select>
             </div>
 
+            <input type="hidden" name="is_active" value="0">
             <label style="display:inline-flex;align-items:center;gap:10px;font-size:.9rem;">
                 <input type="checkbox" id="is_active" name="is_active" value="1"
                        <?= bool_val(old('is_active', $ruangan['is_active'] ?? false)) ? 'checked' : '' ?>>

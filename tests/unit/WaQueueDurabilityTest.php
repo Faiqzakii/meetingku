@@ -2,10 +2,14 @@
 
 use App\Commands\WaDailySummary;
 use App\Commands\WaWorker;
+use App\Database\Migrations\AddWaNoticeProvenance;
 use App\Database\Migrations\HardenWaQueue;
 use App\Libraries\GowaClient;
+use App\Libraries\MeetingNotice;
 use App\Libraries\WaDailySummaryFormatter;
 use App\Models\MeetingModel;
+use App\Models\PegawaiModel;
+use App\Models\RuanganModel;
 use App\Models\WaMessageQueueModel;
 use CodeIgniter\Database\Query;
 use CodeIgniter\Database\SQLite3\Connection;
@@ -27,9 +31,11 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
     private const GROUP_ID = '120363425375670792@g.us';
 
     private ?string $path = null;
+    private ?string $meetingGroup = null;
     private Connection $queueDb;
     private Connection $peerDb;
     private HardenWaQueue $migration;
+    private AddWaNoticeProvenance $provenance;
     private WaMessageQueueModel $queue;
     private WaMessageQueueModel $peerQueue;
 
@@ -48,9 +54,13 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $this->peerDb = new Connection($config);
         $this->queue = new WaMessageQueueModel($this->queueDb);
         $this->peerQueue = new WaMessageQueueModel($this->peerDb);
+        $this->meetingGroup = $_ENV['MEETING_NOTIFICATION_GROUP_ID'] ?? null;
+        $_ENV['MEETING_NOTIFICATION_GROUP_ID'] = self::GROUP_ID;
 
         require_once APPPATH . 'Database/Migrations/2026-11-24-000002_HardenWaQueue.php';
         $this->migration = new HardenWaQueue(new Forge($this->queueDb));
+        require_once APPPATH . 'Database/Migrations/2026-12-09-000002_AddWaNoticeProvenance.php';
+        $this->provenance = new AddWaNoticeProvenance(new Forge($this->queueDb));
         $this->queueDb->query(<<<'SQL'
             CREATE TABLE test_wa_message_queue (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, to_number VARCHAR(32) NOT NULL, message TEXT NOT NULL,
@@ -62,12 +72,16 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
             )
             SQL);
         $this->queueDb->query('CREATE TABLE test_wa_settings (`key` TEXT PRIMARY KEY, value TEXT, created_at TIMESTAMP, updated_at TIMESTAMP)');
-        $this->queueDb->query('CREATE TABLE test_ruangan (id INTEGER PRIMARY KEY, nama_ruangan TEXT)');
-        $this->queueDb->query('INSERT INTO test_ruangan VALUES (1, \'Ruang Rapat\')');
+        $this->provenance->up();
+        $this->queueDb->query('CREATE TABLE test_ruangan (id INTEGER PRIMARY KEY, nama_ruangan TEXT, tipe TEXT)');
+        $this->queueDb->query("INSERT INTO test_ruangan VALUES (1, 'Ruang Rapat', 'Offline')");
+        $this->queueDb->query('CREATE TABLE test_pegawai (id INTEGER PRIMARY KEY, nama TEXT, no_hp TEXT)');
+        $this->queueDb->query("INSERT INTO test_pegawai VALUES (1, 'Ayu', '+62 812-3456')");
         $this->queueDb->query(<<<'SQL'
             CREATE TABLE test_meeting (
-                id INTEGER PRIMARY KEY, nama_keg TEXT, ruangan_id INTEGER,
-                waktu_mulai TIMESTAMP, waktu_selesai TIMESTAMP, status VARCHAR(20)
+                id INTEGER PRIMARY KEY, nama_keg TEXT, ruangan_id INTEGER, pegawai_id INTEGER,
+                waktu_mulai TIMESTAMP, waktu_selesai TIMESTAMP, status VARCHAR(20), jumlah_peserta INTEGER,
+                fasilitas TEXT, zoom_join_url TEXT, start_token TEXT, updated_at TIMESTAMP
             )
             SQL);
     }
@@ -75,6 +89,11 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
     protected function tearDown(): void
     {
         if ($this->path !== null) {
+            if ($this->meetingGroup === null) {
+                unset($_ENV['MEETING_NOTIFICATION_GROUP_ID']);
+            } else {
+                $_ENV['MEETING_NOTIFICATION_GROUP_ID'] = $this->meetingGroup;
+            }
             $this->peerDb->close();
             $this->queueDb->close();
             unlink($this->path);
@@ -85,8 +104,9 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
     public function testWorkerSendsOnlyAfterCommitAndDoesNotClaimTheRestOfItsBatch(): void
     {
         $this->migration->up();
-        $first = $this->insert(['message' => 'First']);
-        $second = $this->insert(['message' => 'Second']);
+        $notice = $this->currentEditNotice();
+        $first = $this->insert(['message' => 'First'] + $notice);
+        $second = $this->insert(['message' => 'Second'] + $notice);
         $http = $this->createMock(CURLRequest::class);
         $http->expects($this->exactly(2))->method('request')->willReturnCallback(function ($method, $url, $options) use ($first, $second): Response {
             $this->assertSame('POST', $method);
@@ -182,9 +202,10 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
     public function testProviderRejectionBacksOffButAmbiguousResponseRequiresManualReview(): void
     {
         $this->migration->up();
-        $retry = $this->insert();
-        $final = $this->insert(['attempts' => 2]);
-        $uncertain = $this->insert();
+        $notice = $this->currentEditNotice();
+        $retry = $this->insert($notice);
+        $final = $this->insert(['attempts' => 2] + $notice);
+        $uncertain = $this->insert($notice);
         $http = $this->createMock(CURLRequest::class);
         $http->expects($this->exactly(3))->method('request')->willReturnOnConsecutiveCalls(
             $this->response(429),
@@ -210,8 +231,9 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
     public function testFailureToRecordSentOutcomeIsNotTreatedAsAProviderRejection(): void
     {
         $this->migration->up();
-        $first = $this->insert();
-        $second = $this->insert();
+        $notice = $this->currentEditNotice();
+        $first = $this->insert($notice);
+        $second = $this->insert($notice);
         $this->queueDb->query(<<<'SQL'
             CREATE TRIGGER fail_sending_confirmation BEFORE UPDATE ON test_wa_message_queue
             WHEN NEW.status = 'sent' BEGIN SELECT RAISE(ABORT, 'status store unavailable'); END
@@ -240,10 +262,13 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $missing = $this->insert(['meta_meeting_id' => 42, 'message' => 'Orphaned notice']);
         $requeued = $this->insert(['meta_meeting_id' => 42, 'status' => 'needs_review', 'attempts' => 1]);
         $this->assertTrue($this->peerQueue->reconcile($requeued, false));
+        $currentMeeting = $this->agendaMeeting('Current meeting', date('Y-m-d', strtotime('tomorrow')));
         $existing = $this->insert([
-            'meta_meeting_id' => $this->agendaMeeting('Current meeting', '2026-06-12'),
+            'meta_kind' => 'edit_meeting', 'meta_meeting_id' => $currentMeeting,
+            'meta_revision' => MeetingNotice::revision((new MeetingModel($this->queueDb))->find($currentMeeting), 'edit_meeting'),
             'message' => 'Current meeting notice',
         ]);
+        $this->peerDb->table('meeting')->where('id', $currentMeeting)->update(['zoom_join_url' => 'https://zoom.example.test/j/1']);
         $http = $this->createMock(CURLRequest::class);
         $http->expects($this->once())->method('request')->willReturnCallback(function ($method, $url, $options): Response {
             $this->assertSame('Current meeting notice', $options['json']['message']);
@@ -316,7 +341,7 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
     {
         $this->migration->up();
         $date = '2026-06-12';
-        $id = $this->insert(['summary_date' => $date, 'message' => 'Stale agenda']);
+        $id = $this->insert(['meta_kind' => 'daily_summary_manual', 'summary_date' => $date, 'message' => 'Stale agenda']);
         $this->queueDb->query(<<<'SQL'
             CREATE TRIGGER fail_agenda_refresh BEFORE UPDATE OF message ON test_wa_message_queue
             BEGIN SELECT RAISE(ABORT, 'agenda storage unavailable'); END
@@ -335,6 +360,215 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $this->assertSame('processing', $row['status']);
         $this->assertSame(0, (int) $row['attempts']);
         $this->assertSame('Stale agenda', $row['message']);
+    }
+
+    public function testNoticeMigrationPreservesHistoryAcrossRollback(): void
+    {
+        $history = $this->insert(['status' => 'sent', 'provider_message_id' => 'previously-delivered']);
+        $highId = $this->insert();
+        $this->queue->delete($highId);
+
+        $this->provenance->down();
+        $this->assertFalse($this->queueDb->fieldExists('meta_pegawai_id', 'wa_message_queue'));
+        $this->assertFalse($this->queueDb->fieldExists('meta_revision', 'wa_message_queue'));
+        $this->provenance->up();
+
+        $this->assertGreaterThan($highId, $this->insert());
+        $row = $this->queue->find($history);
+        $this->assertSame('previously-delivered', $row['provider_message_id']);
+        $this->assertSame('sent', $row['status']);
+        $this->assertNull($row['meta_pegawai_id']);
+        $this->assertNull($row['meta_revision']);
+    }
+
+    public function testPendingNoticeRefreshAndSupersessionPreserveBackoffAndHistory(): void
+    {
+        $this->migration->up();
+        $this->queueDb->transBegin();
+        $new = $this->insert(['meta_meeting_id' => 42, 'meta_kind' => 'new_meeting', 'scheduled_at' => '2099-01-01 09:00:00']);
+        $retry = $this->insert([
+            'meta_meeting_id' => 42, 'meta_kind' => 'new_meeting', 'scheduled_at' => '2099-01-01 09:00:00', 'attempts' => 1,
+        ]);
+        $stale = $this->insert(['meta_meeting_id' => 42, 'meta_kind' => 'edit_meeting', 'message' => 'Superseded edit']);
+        $review = $this->insert(['meta_meeting_id' => 42, 'meta_kind' => 'edit_meeting', 'status' => 'needs_review']);
+        $unrelated = $this->insert(['meta_meeting_id' => 43, 'meta_kind' => 'edit_meeting']);
+
+        $this->assertTrue($this->queue->refreshPendingNewNotice(42, 'Latest meeting', '2098-12-30 09:00:00'));
+        $this->queue->supersedePendingNotices(42, ['edit_meeting']);
+        $this->assertNull($this->peerQueue->find($new));
+        $this->assertTrue($this->queueDb->transCommit());
+
+        $this->assertSame('2098-12-30 09:00:00', $this->peerQueue->find($new)['scheduled_at']);
+        $this->assertSame('Latest meeting', $this->peerQueue->find($retry)['message']);
+        $this->assertSame('2099-01-01 09:00:00', $this->peerQueue->find($retry)['scheduled_at']);
+        $this->assertSame('cancelled', $this->peerQueue->find($stale)['status']);
+        $this->assertSame('Superseded edit', $this->peerQueue->find($stale)['message']);
+        $this->assertSame('needs_review', $this->peerQueue->find($review)['status']);
+        $this->assertSame('pending', $this->peerQueue->find($unrelated)['status']);
+        $this->assertTrue($this->queue->refreshPendingNewNotice(42, 'Later meeting', '2099-01-02 09:00:00'));
+        $this->assertSame('2099-01-02 09:00:00', $this->peerQueue->find($retry)['scheduled_at']);
+    }
+
+    public function testWorkerDefersPostponedNoticeThenSendsCurrentMeetingDetails(): void
+    {
+        $this->migration->up();
+        $future = date('Y-m-d', strtotime('+7 days'));
+        $meetingId = $this->agendaMeeting('Original title', $future, 'pending');
+        $id = $this->insert(['meta_meeting_id' => $meetingId, 'meta_kind' => 'new_meeting', 'message' => 'Stale snapshot']);
+        $expired = $this->insert([
+            'meta_kind' => 'new_meeting', 'meta_meeting_id' => $this->agendaMeeting('Expired', '2000-01-01'),
+        ]);
+        $http = $this->createMock(CURLRequest::class);
+        $tomorrow = date('Y-m-d', strtotime('tomorrow'));
+        $end = strtotime('+2 days 01:00:00');
+        $http->expects($this->once())->method('request')->willReturnCallback(function ($method, $url, $options) use ($id, $end): Response {
+            $body = $options['json']['message'];
+            $this->assertSame($body, $this->peerQueue->find($id)['message']);
+            foreach (['Corrected title', 'Aula - Hybrid', '25', 'Papan tulis', 'Ayu'] as $current) {
+                $this->assertStringContainsString($current, $body);
+            }
+            $this->assertStringContainsString('*Status*: Disetujui', $body);
+            $this->assertStringContainsString(' - ' . date('d M Y H:i', $end), $body);
+            $this->assertStringNotContainsString('Terdapat pengajuan meeting baru', $body);
+            $this->assertStringNotContainsString('Stale snapshot', $body);
+
+            return $this->response(200, ['code' => 'SUCCESS', 'results' => ['message_id' => 'new-notice']]);
+        });
+        Services::injectMock('curlrequest', $http);
+
+        $this->assertSame(2, $this->processBatch(10));
+        $this->assertSame('pending', $this->queue->find($id)['status']);
+        $this->assertSame(MeetingNotice::scheduledAt($future . ' 09:00:00'), $this->queue->find($id)['scheduled_at']);
+        $this->assertSame('cancelled', $this->queue->find($expired)['status']);
+
+        $this->peerDb->table('meeting')->where('id', $meetingId)->update([
+            'nama_keg' => 'Corrected title', 'pegawai_id' => 1, 'jumlah_peserta' => 25, 'fasilitas' => '["Papan tulis"]',
+            'waktu_mulai' => $tomorrow . ' 23:00:00', 'waktu_selesai' => date('Y-m-d H:i:s', $end), 'status' => 'approved',
+        ]);
+        $this->peerDb->table('ruangan')->where('id', 1)->update(['nama_ruangan' => 'Aula', 'tipe' => 'Hybrid']);
+        $this->queue->update($id, ['scheduled_at' => '2000-01-01 09:00:00']);
+        $this->assertSame(1, $this->processBatch(10));
+        $this->assertSame('sent', $this->queue->find($id)['status']);
+    }
+
+    public function testWorkerHoldsLegacyPrivateNoticesAndCancelsSupersededZoomOrRecipients(): void
+    {
+        $this->migration->up();
+        $meetingId = $this->agendaMeeting('Zoom meeting', date('Y-m-d', strtotime('tomorrow')));
+        $this->peerDb->table('meeting')->where('id', $meetingId)->update([
+            'pegawai_id' => 1, 'zoom_join_url' => 'https://zoom.example.test/j/1', 'start_token' => 'old',
+        ]);
+        $meetings = new MeetingModel($this->queueDb);
+        $prior = MeetingNotice::revision($meetings->find($meetingId));
+        $this->peerDb->table('meeting')->where('id', $meetingId)->update(['start_token' => 'current']);
+        $current = MeetingNotice::revision($meetings->find($meetingId));
+        $this->peerDb->table('meeting')->where('id', $meetingId)->update(['updated_at' => '2026-01-19 07:00:00']);
+
+        $scope = ['meta_kind' => 'zoom_created', 'meta_meeting_id' => $meetingId, 'meta_pegawai_id' => 1];
+        $stale = $this->insert(['meta_revision' => $prior, 'to_number' => '628123456'] + $scope);
+        $oldNumber = $this->insert(['meta_revision' => $current, 'to_number' => '628123457'] + $scope);
+        $oldEmployee = $this->insert(['meta_revision' => $current, 'to_number' => '628123456', 'meta_pegawai_id' => 2] + $scope);
+        $legacy = $this->insert(['to_number' => '628123456', 'message' => 'Private legacy text', 'meta_pegawai_id' => null] + $scope);
+        $untyped = $this->insert(['to_number' => '628123456', 'message' => '*[Meetingku]* Private legacy text']);
+        $untypedGroup = $this->insert(['message' => 'Legacy message with an unverified destination']);
+        $valid = $this->insert(['meta_revision' => $current, 'to_number' => '628123456@c.us', 'message' => 'Current Zoom link'] + $scope);
+
+        $http = $this->createMock(CURLRequest::class);
+        $http->expects($this->once())->method('request')->willReturnCallback(function ($method, $url, $options): Response {
+            $this->assertSame('628123456@s.whatsapp.net', $options['json']['phone']);
+            $this->assertSame('Current Zoom link', $options['json']['message']);
+
+            return $this->response(200, ['code' => 'SUCCESS', 'results' => ['message_id' => 'zoom-notice']]);
+        });
+        Services::injectMock('curlrequest', $http);
+
+        $this->assertSame(7, $this->processBatch(10));
+        foreach ([$stale, $oldNumber, $oldEmployee] as $cancelled) {
+            $this->assertSame('cancelled', $this->queue->find($cancelled)['status']);
+        }
+        foreach ([$legacy, $untyped, $untypedGroup] as $held) {
+            $this->assertSame('needs_review', $this->queue->find($held)['status']);
+        }
+        $this->assertSame('sent', $this->queue->find($valid)['status']);
+    }
+
+    public function testWorkerPermitsOnlyCurrentCancellationAndCorrectGroup(): void
+    {
+        $this->migration->up();
+        $meetingId = $this->agendaMeeting('Cancelled Zoom meeting', '2000-01-01', 'cancelled');
+        $this->peerDb->table('meeting')->where('id', $meetingId)->update(['pegawai_id' => 1]);
+        $meeting = (new MeetingModel($this->queueDb))->find($meetingId);
+        $scope = ['meta_meeting_id' => $meetingId];
+        $private = $this->insert([
+            'meta_kind' => 'cancelled', 'meta_pegawai_id' => 1, 'to_number' => '628123456', 'message' => 'Private cancellation',
+            'meta_revision' => MeetingNotice::revision($meeting, 'cancelled'),
+        ] + $scope);
+        $groupScope = ['meta_kind' => 'meeting_cancelled', 'meta_revision' => MeetingNotice::revision($meeting, 'meeting_cancelled')] + $scope;
+        $group = $this->insert(['message' => 'Group cancellation'] + $groupScope);
+        $wrongGroup = $this->insert(['to_number' => '999@g.us'] + $groupScope);
+        $invalid = $this->insert(['meta_kind' => 'edit_meeting', 'meta_revision' => MeetingNotice::revision($meeting, 'edit_meeting')] + $scope);
+        $seen = [];
+        $http = $this->createMock(CURLRequest::class);
+        $http->expects($this->exactly(2))->method('request')->willReturnCallback(function ($method, $url, $options) use (&$seen): Response {
+            $seen[$options['json']['phone']] = $options['json']['message'];
+
+            return $this->response(200, ['code' => 'SUCCESS', 'results' => ['message_id' => 'cancellation']]);
+        });
+        Services::injectMock('curlrequest', $http);
+
+        $this->assertSame(4, $this->processBatch(10));
+        $this->assertSame(['628123456@s.whatsapp.net' => 'Private cancellation', self::GROUP_ID => 'Group cancellation'], $seen);
+        $this->assertSame('sent', $this->queue->find($private)['status']);
+        $this->assertSame('sent', $this->queue->find($group)['status']);
+        $this->assertSame('cancelled', $this->queue->find($wrongGroup)['status']);
+        $this->assertSame('cancelled', $this->queue->find($invalid)['status']);
+    }
+
+    public function testWorkerGuardsAutomaticSummariesWithoutBlockingIntentionalManualSends(): void
+    {
+        $this->migration->up();
+        $current = date('Y-m-d');
+        $default = '1234@g.us';
+        $manualDestination = '5678@g.us';
+        $automatic = $this->queue->enqueueDailySummary($current, $default, $current, 'Outdated daily snapshot', false, true);
+        $rotated = $this->insert(['meta_kind' => 'daily_summary_auto', 'summary_date' => $current]);
+        $expired = $this->insert(['meta_kind' => 'daily_summary_auto', 'summary_date' => '2000-01-01', 'to_number' => $default]);
+        $manual = $this->insert(['meta_kind' => 'daily_summary_manual', 'summary_date' => '2000-01-01', 'to_number' => $manualDestination]);
+        $legacyBody = "📋 Agenda kegiatan besok\nKamis, 10 Desember 2026\n\nPrivate snapshot";
+        $legacy = $this->insert(['message' => $legacyBody]);
+        $seen = [];
+        $http = $this->createMock(CURLRequest::class);
+        $http->expects($this->exactly(2))->method('request')->willReturnCallback(function ($method, $url, $options) use (&$seen): Response {
+            $seen[$options['json']['phone']] = $options['json']['message'];
+
+            return $this->response(200, ['code' => 'SUCCESS', 'results' => ['message_id' => 'summary']]);
+        });
+        Services::injectMock('curlrequest', $http);
+
+        $previous = $_ENV['WA_DAILY_SUMMARY_GROUP_ID'] ?? null;
+        $_ENV['WA_DAILY_SUMMARY_GROUP_ID'] = $default;
+        try {
+            $this->assertSame(5, $this->processBatch(10));
+            $this->assertTrue($this->queue->reconcile($legacy, false));
+            $this->assertSame(1, $this->processBatch(10));
+        } finally {
+            if ($previous === null) {
+                unset($_ENV['WA_DAILY_SUMMARY_GROUP_ID']);
+            } else {
+                $_ENV['WA_DAILY_SUMMARY_GROUP_ID'] = $previous;
+            }
+        }
+
+        $this->assertSame(WaDailySummaryFormatter::format($current, []), $seen[$default]);
+        $this->assertSame(WaDailySummaryFormatter::format('2000-01-01', []), $seen[$manualDestination]);
+        $this->assertSame('sent', $this->queue->find($automatic)['status']);
+        $this->assertSame('sent', $this->queue->find($manual)['status']);
+        $this->assertSame('cancelled', $this->queue->find($rotated)['status']);
+        $this->assertSame('cancelled', $this->queue->find($expired)['status']);
+        $this->assertSame('needs_review', $this->queue->find($legacy)['status']);
+        $this->assertTrue($this->queue->cancelUnsentReview($legacy));
+        $this->assertSame('cancelled', $this->queue->find($legacy)['status']);
+        $this->assertSame($legacyBody, $this->queue->find($legacy)['message']);
     }
 
     public function testSummaryRejectsMissingAndInvalidExplicitDates(): void
@@ -359,6 +593,7 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $forced = $this->queue->enqueueDailySummary($day, self::GROUP_ID, $agendaDate, 'Forced legacy resend', true);
         $this->assertNotNull($forced);
         $this->assertSame($agendaDate, $this->peerQueue->find($forced)['summary_date']);
+        $this->assertSame('daily_summary_manual', $this->peerQueue->find($forced)['meta_kind']);
         $this->assertNotNull($this->peerQueue->enqueueDailySummary($nextDay, self::GROUP_ID, $agendaDate, 'First run is forced', true));
         $this->assertNull($this->queue->enqueueDailySummary($nextDay, self::GROUP_ID, $agendaDate, 'Scheduled re-run', false));
         $another = $this->queue->enqueueDailySummary($nextDay, self::GROUP_ID, '2026-06-13', 'Another forced run', true);
@@ -412,6 +647,18 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         return (int) $this->queueDb->insertID();
     }
 
+    private function currentEditNotice(): array
+    {
+        $meetingId = $this->agendaMeeting('Current meeting', date('Y-m-d', strtotime('tomorrow')));
+        $meeting = (new MeetingModel($this->queueDb))->find($meetingId);
+
+        return [
+            'meta_kind' => 'edit_meeting',
+            'meta_meeting_id' => $meetingId,
+            'meta_revision' => MeetingNotice::revision($meeting, 'edit_meeting'),
+        ];
+    }
+
     private function insert(array $changes = []): int
     {
         return (int) $this->queue->insert($changes + [
@@ -427,7 +674,15 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $worker = new WaWorker(service('logger'), service('commands'));
         $client = new GowaClient('https://gowa.example.test', 'test-user', 'test-password', 'Meetingku');
 
-        return (new ReflectionMethod($worker, 'processBatch'))->invoke($worker, $limit, $this->queue, $client, new MeetingModel($this->queueDb));
+        return (new ReflectionMethod($worker, 'processBatch'))->invoke(
+            $worker,
+            $limit,
+            $this->queue,
+            $client,
+            new MeetingModel($this->queueDb),
+            new RuanganModel($this->queueDb),
+            new PegawaiModel($this->queueDb),
+        );
     }
 
     private function response(int $status, array $data = []): Response

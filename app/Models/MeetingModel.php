@@ -128,13 +128,12 @@ class MeetingModel extends Model
 
     public function getDailyAgenda(string $date): array
     {
-        $endOfDay = $date . ' 23:59:59';
+        $nextDay = (new \DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d');
 
         return $this->withRoom()
             ->select('meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status, ruangan.nama_ruangan')
-            ->where('meeting.waktu_mulai >=', $date . ' 00:00:00')
-            ->where('meeting.waktu_mulai <=', $endOfDay)
-            ->where('meeting.waktu_selesai <=', $endOfDay)
+            ->where('meeting.waktu_mulai <', $nextDay . ' 00:00:00')
+            ->where('meeting.waktu_selesai >', $date . ' 00:00:00')
             ->whereNotIn('meeting.status', ['rejected', 'cancelled'])
             ->get()
             ->getResultArray();
@@ -145,7 +144,7 @@ class MeetingModel extends Model
         $builder = $this->withRoom()
             ->join('pegawai', 'pegawai.id = meeting.pegawai_id', 'left')
             ->select('meeting.id, meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status, '
-                . 'meeting.pegawai_id, meeting.jumlah_peserta, meeting.fasilitas, ruangan.nama_ruangan, ruangan.tipe, '
+                . 'meeting.pegawai_id, meeting.ruangan_id, meeting.updated_at, meeting.jumlah_peserta, meeting.fasilitas, ruangan.nama_ruangan, ruangan.tipe, '
                 . 'pegawai.nama as nama_pegawai')
             ->where('meeting.status !=', 'rejected')
             ->where('meeting.waktu_mulai <', $end)
@@ -181,7 +180,7 @@ class MeetingModel extends Model
             $builder->where('meeting.ruangan_id', $roomId);
         }
         if ($loggedIn) {
-            $builder->select('meeting.zoom_meeting_id, meeting.start_token');
+            $builder->select('meeting.ruangan_id, meeting.updated_at, meeting.jumlah_peserta, meeting.fasilitas, meeting.zoom_meeting_id, meeting.start_token');
         }
 
         return $builder;
@@ -191,7 +190,8 @@ class MeetingModel extends Model
     {
         $builder = $this->withRoom()
             ->select('meeting.id, meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status, '
-                . 'meeting.zoom_join_url, ruangan.nama_ruangan, ruangan.tipe')
+                . 'meeting.pegawai_id, meeting.ruangan_id, meeting.updated_at, meeting.jumlah_peserta, meeting.fasilitas, '
+                . 'meeting.zoom_meeting_id, meeting.zoom_join_url, meeting.start_token, ruangan.nama_ruangan, ruangan.tipe')
             ->where('meeting.waktu_mulai >=', $start)
             ->where('meeting.waktu_mulai <', $end)
             ->where('meeting.waktu_selesai <', $end);
@@ -217,11 +217,62 @@ class MeetingModel extends Model
             ->orderBy('meeting.id');
     }
 
+    public static function formVersion(array $booking): string
+    {
+        $fields = [
+            'id', 'pegawai_id', 'ruangan_id', 'nama_keg', 'jumlah_peserta', 'fasilitas',
+            'waktu_mulai', 'waktu_selesai', 'status', 'zoom_meeting_id', 'zoom_join_url', 'start_token', 'updated_at',
+        ];
+        $values = [];
+        foreach ($fields as $field) {
+            $values[] = isset($booking[$field]) ? (string) $booking[$field] : null;
+        }
+
+        return hash('sha256', json_encode($values, JSON_THROW_ON_ERROR));
+    }
+
+    public function writeBooking(Closure $write): mixed
+    {
+        if ($this->db->transDepth !== 0 || !$this->db->transBegin()) {
+            throw new RuntimeException('Could not start a meeting write transaction.');
+        }
+        $committed = false;
+        try {
+            $result = $write();
+            if ($result === false) {
+                return false;
+            }
+            $committed = $this->db->transStatus() && $this->db->transCommit();
+            if (!$committed) {
+                throw new RuntimeException('Could not commit the meeting write.');
+            }
+
+            return $result;
+        } finally {
+            if (!$committed) {
+                $this->db->transRollback();
+                $this->db->resetTransStatus();
+            }
+        }
+    }
+
     public function withZoomWrite(array $booking, ?string $nextZoomId, Closure $write): mixed
     {
         $id = (int) $booking['id'];
-        $keys = ['meeting:' . $id];
-        foreach (array_unique([$booking['zoom_meeting_id'] ?? '', $nextZoomId ?? '']) as $zoomId) {
+
+        return $this->withZoomLocks($id, [$booking['zoom_meeting_id'] ?? '', $nextZoomId ?? ''], function () use ($id, $booking, $write) {
+            if ($this->find($id) !== $booking) {
+                throw new RuntimeException('Meeting changed before the Zoom booking could be updated.');
+            }
+
+            return $write();
+        });
+    }
+
+    public function withZoomLocks(int $meetingId, array $zoomIds, Closure $write): mixed
+    {
+        $keys = ['meeting:' . $meetingId];
+        foreach (array_unique($zoomIds) as $zoomId) {
             if ($zoomId !== '') {
                 $keys[] = 'zoom:' . $zoomId;
             }
@@ -248,10 +299,6 @@ class MeetingModel extends Model
                 $locked[] = $name;
             }
 
-            $current = $this->find($id);
-            if ($current === null || $current !== $booking) {
-                throw new RuntimeException('Meeting changed before the Zoom booking could be updated.');
-            }
             return $write();
         } finally {
             foreach (array_reverse($locked) as $name) {

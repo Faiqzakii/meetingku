@@ -106,3 +106,4 @@ cookie.samesite = 'Lax'
 # Connect the existing device in the GOWA dashboard first; it must be connected and logged in.
 # Never put provider credentials in browser code, URLs, or logs. WAHA_* is no longer used.
 # WA_DAILY_SUMMARY_GROUP_ID = '120363425375670792@g.us'
+# MEETING_NOTIFICATION_GROUP_ID = '120363425375670792@g.us'

@@ -22,14 +22,16 @@ final class WaDailySummaryFormatter
         }
 
         foreach (array_values($meetings) as $index => $meeting) {
-            $start = date('H:i', strtotime((string) $meeting['waktu_mulai']));
-            $end = date('H:i', strtotime((string) $meeting['waktu_selesai']));
+            $start = strtotime((string) $meeting['waktu_mulai']);
+            $end = strtotime((string) $meeting['waktu_selesai']);
+            $startText = date(date('Y-m-d', $start) === $date ? 'H:i' : 'd M H:i', $start);
+            $endText = date(date('Y-m-d', $end) === $date ? 'H:i' : 'd M H:i', $end);
             $name = trim((string) ($meeting['nama_keg'] ?? '-'));
             $room = trim((string) ($meeting['nama_ruangan'] ?? '-'));
             $status = trim((string) ($meeting['status'] ?? ''));
             $statusText = $status !== '' ? ' [' . strtoupper($status) . ']' : '';
 
-            $lines[] = sprintf('%d. %s-%s — %s%s', $index + 1, $start, $end, $name, $statusText);
+            $lines[] = sprintf('%d. %s-%s — %s%s', $index + 1, $startText, $endText, $name, $statusText);
             $lines[] = '   📍 ' . $room;
         }
 

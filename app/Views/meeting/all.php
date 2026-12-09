@@ -167,6 +167,7 @@
                                                 <?php endif; ?>
                                                 <?php if ($canSetManualZoom): ?>
                                                     <button type="button" data-zoom-action="manual" data-id="<?= esc($meeting['id'], 'attr') ?>"
+                                                            data-version="<?= esc(\App\Models\MeetingModel::formVersion($meeting), 'attr') ?>"
                                                             data-current="<?= esc($zoomLink, 'attr') ?>" role="menuitem">
                                                         <i class="fas fa-link" aria-hidden="true"></i> Link manual...
                                                     </button>
@@ -178,10 +179,12 @@
                                         </div>
                                         <form action="<?= base_url('meeting/delete/' . $meeting['id']) ?>" method="POST" id="deleteForm-<?= esc($meeting['id']) ?>" style="display:none;">
                                             <?= csrf_field() ?>
+                                            <input type="hidden" name="booking_version" value="<?= esc(\App\Models\MeetingModel::formVersion($meeting), 'attr') ?>">
                                         </form>
                                         <?php if ($meeting['status'] === 'pending'): ?>
                                             <form action="<?= base_url('meeting/status/' . $meeting['id']) ?>" method="POST" id="statusForm-<?= esc($meeting['id']) ?>" style="display:none;">
                                                 <?= csrf_field() ?>
+                                                <input type="hidden" name="booking_version" value="<?= esc(\App\Models\MeetingModel::formVersion($meeting), 'attr') ?>">
                                                 <input type="hidden" name="status" value="">
                                             </form>
                                         <?php endif; ?>
@@ -200,6 +203,7 @@
         <div class="modal-content">
             <form id="manualZoomModalForm" method="POST" action="">
                 <?= csrf_field() ?>
+                <input type="hidden" name="booking_version">
                 <div class="modal-header">
                     <h5 class="modal-title" id="manualZoomTitle">Set link Zoom manual</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
@@ -211,7 +215,7 @@
                             <input class="input" type="url" id="manualZoomUrl" name="zoom_join_url" placeholder="https://us02web.zoom.us/j/..." aria-describedby="manualZoomHelp" required>
                             <button type="submit" class="btn btn-primary">Simpan Link</button>
                         </div>
-                        <span class="field-help" id="manualZoomHelp">Saat pertama kali disimpan, link dikirim otomatis ke WhatsApp pegawai.</span>
+                        <span class="field-help" id="manualZoomHelp">Saat link berubah, notifikasi diantrekan jika pegawai memiliki nomor WhatsApp.</span>
                     </div>
                 </div>
                 <div class="modal-footer">
@@ -277,6 +281,7 @@ document.addEventListener('DOMContentLoaded', function() {
             var input = document.getElementById('manualZoomUrl');
             if (!modalEl || !form || !input) return;
             form.action = '<?= base_url('meeting/manual-zoom/') ?>' + manualBtn.getAttribute('data-id');
+            form.elements.booking_version.value = manualBtn.dataset.version;
             input.value = manualBtn.getAttribute('data-current') || '';
             if (window.bootstrap) {
                 bootstrap.Modal.getOrCreateInstance(modalEl).show();

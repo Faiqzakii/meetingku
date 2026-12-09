@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Models\RuanganModel;
 use CodeIgniter\Controller;
+use CodeIgniter\Database\Exceptions\DatabaseException;
 use CodeIgniter\Exceptions\PageNotFoundException;
 use DateTimeImmutable;
 
@@ -44,15 +45,10 @@ class RuanganController extends Controller
             'is_active' => bool_val($this->request->getPost('is_active'))
         ];
 
-        if (!$this->ruanganModel->validate($data)) {
-            return redirect()->back()
-                ->with('errors', $this->ruanganModel->errors())
-                ->withInput();
-        }
-
         if ($this->ruanganModel->insert($data) === false) {
-            return redirect()->back()
-                ->with('error', 'Gagal menyimpan data ruangan')
+            $errors = array_intersect_key($this->ruanganModel->errors(), $data);
+            return redirect()->to('/ruangan')
+                ->with('error', $errors ? implode(' ', $errors) : 'Gagal menyimpan data ruangan')
                 ->withInput();
         }
 
@@ -87,20 +83,16 @@ class RuanganController extends Controller
         }
 
         $data = [
+            'id' => $ruangan['id'],
             'nama_ruangan' => $this->request->getPost('nama_ruangan'),
             'tipe' => $this->request->getPost('tipe'),
             'is_active' => bool_val($this->request->getPost('is_active'))
         ];
 
-        if (!$this->ruanganModel->validate($data)) {
-            return redirect()->back()
-                ->with('errors', $this->ruanganModel->errors())
-                ->withInput();
-        }
-
-        if ($this->ruanganModel->update($id, $data) === false) {
-            return redirect()->back()
-                ->with('error', 'Gagal mengupdate data ruangan')
+        if (!$this->ruanganModel->update($ruangan['id'], $data)) {
+            $errors = array_intersect_key($this->ruanganModel->errors(), $data);
+            return redirect()->to('/ruangan/edit/' . $ruangan['id'])
+                ->with('error', $errors ? implode(' ', $errors) : 'Gagal memperbarui data ruangan')
                 ->withInput();
         }
 
@@ -119,11 +111,21 @@ class RuanganController extends Controller
         }
 
         if (!$this->ruanganModel->canDelete($id)) {
-            return redirect()->back()->with('error', 'Ruangan tidak dapat dihapus karena masih memiliki meeting yang disetujui');
+            return redirect()->to('/ruangan')->with(
+                'error',
+                'Ruangan tidak dapat dihapus karena sudah digunakan untuk rapat. Nonaktifkan ruangan agar riwayat rapat tetap tersimpan.',
+            );
         }
 
-        if ($this->ruanganModel->delete($id) === false) {
-            return redirect()->back()->with('error', 'Gagal menghapus data ruangan');
+        try {
+            $deleted = $this->ruanganModel->delete($id);
+        } catch (DatabaseException $e) {
+            // A booking can reference the room after the precheck.
+            log_message('error', 'Could not delete room {id}: {message}', ['id' => $id, 'message' => $e->getMessage()]);
+            $deleted = false;
+        }
+        if (!$deleted) {
+            return redirect()->to('/ruangan')->with('error', 'Gagal menghapus data ruangan');
         }
 
         return redirect()->to('/ruangan')->with('success', 'Data ruangan berhasil dihapus');
