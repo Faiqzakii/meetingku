@@ -150,10 +150,11 @@ class WaWorker extends BaseCommand
             return $cancel;
         }
 
-        $group = in_array($kind, ['new_meeting', 'edit_meeting', 'meeting_cancelled'], true);
-        $zoom = in_array($kind, ['zoom_created', 'zoom_manual_created', 'zoom_manual_updated', 'zoom_updated'], true);
+        $group = in_array($kind, ['new_meeting', 'edit_meeting', 'meeting_cancelled', 'meeting_zoom_link'], true);
+        $zoom = in_array($kind, ['zoom_created', 'zoom_manual_created', 'zoom_manual_updated', 'zoom_updated', 'meeting_zoom_link'], true);
+        $approval = $kind === 'meeting_approved';
         $cancellation = $kind === 'cancelled' || $kind === 'meeting_cancelled';
-        if (!$group && !$zoom && !$cancellation) {
+        if (!$group && !$zoom && !$approval && !$cancellation) {
             return $this->hold('WhatsApp notice is missing a verified kind.');
         }
         $now = time();
@@ -162,7 +163,8 @@ class WaWorker extends BaseCommand
                 return $cancel;
             }
         } elseif (!in_array($meeting['status'], ['pending', 'approved'], true)
-            || ($zoom && ($meeting['status'] !== 'approved' || empty($meeting['zoom_join_url'])))
+            || (($zoom || $approval) && $meeting['status'] !== 'approved')
+            || ($zoom && empty($meeting['zoom_join_url']))
             || strtotime($meeting['waktu_selesai']) <= $now) {
             return $cancel;
         }
@@ -182,10 +184,17 @@ class WaWorker extends BaseCommand
             return MeetingNotice::newMessage($meeting, $room ?? [], $employee);
         }
 
+        if ($kind === 'edit_meeting' && (
+            str_ends_with($claim['message'], "\n*Perubahan*:\n• *Status*: pending → approved")
+            || ($meeting['status'] !== 'pending' && str_ends_with($claim['message'], "\n*Perubahan*:\n• *Status*: approved → pending"))
+        )) {
+            return $cancel;
+        }
+
         if ($claim['meta_revision'] === null || (!$group && $claim['meta_pegawai_id'] === null)) {
             return $this->hold('WhatsApp notice is missing a verified revision or employee.');
         }
-        if (!hash_equals(MeetingNotice::revision($meeting, $kind), $claim['meta_revision'])) {
+        if (!MeetingNotice::matchesRevision($meeting, $kind, $claim['meta_revision'])) {
             return $cancel;
         }
         if (!$group) {
@@ -199,7 +208,7 @@ class WaWorker extends BaseCommand
             }
         }
 
-        return $claim['message'];
+        return $kind === 'meeting_zoom_link' ? MeetingNotice::zoomLinkMessage($meeting) : $claim['message'];
     }
 
     private function hold(string $reason): array

@@ -116,6 +116,8 @@ Menghapus meeting membatalkan notifikasi terkait yang masih `pending`. Baris ant
 
 Edit booking memperbarui pengumuman awal yang belum dikirim dan jadwal H-2-nya. Worker mengecek status dan versi booking; perubahan yang lebih baru menggantikan pemberitahuan lama. Notifikasi pribadi memakai nomor pegawai yang terdaftar saat antre dan dicek lagi sebelum kirim. Nomor yang berubah atau tidak lagi terdaftar tidak menerima tautan; pesan lama tanpa identitas yang dapat diverifikasi perlu ditinjau.
 
+Persetujuan memperbarui status pada pengumuman H-2 yang masih antre dan mengantrekan konfirmasi pribadi jika pemohon memiliki nomor WhatsApp. Grup tidak menerima pesan edit hanya karena persetujuan. Perubahan jadwal, ruangan, tautan Zoom, dan pembatalan tetap diumumkan jika booking sudah diumumkan. Pesan grup mengarahkan peserta ke detail meeting tanpa menyertakan tautan Zoom.
+
 Pesan `processing` yang klaimnya kedaluwarsa (lima menit), atau yang hasil kirimnya tidak pasti, masuk `needs_review`. Worker tidak mengirimnya ulang sendiri. Dari host yang tepercaya:
 
 ```bash

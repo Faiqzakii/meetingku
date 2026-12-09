@@ -241,8 +241,15 @@ class MeetingController extends Controller
                 'after'  => $this->resolveRuanganLabel($after['ruangan_id'] ?? null),
             ];
         }
-        if (($before['status'] ?? null) !== ($after['status'] ?? null)) {
-            $diff[] = ['label' => 'Status', 'before' => (string) ($before['status'] ?? '-'), 'after' => (string) ($after['status'] ?? '-')];
+        if (($before['status'] ?? null) === 'approved' && ($after['status'] ?? null) === 'pending') {
+            $diff[] = ['label' => 'Status', 'before' => 'approved', 'after' => 'pending'];
+        }
+        if ((string) ($before['zoom_join_url'] ?? '') !== (string) ($after['zoom_join_url'] ?? '')) {
+            $diff[] = [
+                'label' => 'Tautan Zoom',
+                'before' => empty($before['zoom_join_url']) ? 'Belum tersedia' : 'Tautan lama',
+                'after' => empty($after['zoom_join_url']) ? 'Dilepas' : 'Cek detail meeting di MeetingKu',
+            ];
         }
 
         $beforeFasilitas = $this->normalizeFasilitasForDisplay($before['fasilitas'] ?? null);
@@ -314,6 +321,24 @@ class MeetingController extends Controller
             'meta_revision' => MeetingNotice::revision($after, 'edit_meeting'),
         ])) {
             throw new RuntimeException('Could not queue the meeting edit notice.');
+        }
+    }
+
+    private function notifyGroupZoomLink(array $before, array $after): void
+    {
+        $id = (int) $after['id'];
+        if (!env('whatsapp.enabled', true)
+            || (string) ($before['zoom_join_url'] ?? '') === (string) ($after['zoom_join_url'] ?? '')
+            || !$this->mayHaveAnnounced($id)) {
+            return;
+        }
+        (new WaMessageQueueModel())->supersedePendingNotices($id, ['meeting_zoom_link']);
+        if (!$this->sendWhatsAppToGroup(MeetingNotice::zoomLinkMessage($after), [
+            'meta_kind' => 'meeting_zoom_link',
+            'meta_meeting_id' => $id,
+            'meta_revision' => MeetingNotice::revision($after, 'meeting_zoom_link'),
+        ])) {
+            throw new RuntimeException('Could not queue the group Zoom link notice.');
         }
     }
 
@@ -983,6 +1008,12 @@ class MeetingController extends Controller
                     } else {
                         $this->refreshGroupNotices($meeting, $current, $room);
                     }
+                    if (!$inactive) {
+                        (new WaMessageQueueModel())->supersedePendingNotices((int) $id, ['meeting_approved']);
+                        if ($current['status'] === 'approved') {
+                            $this->sendWhatsAppToPegawai($current, 'meeting_approved');
+                        }
+                    }
 
                     return true;
                 });
@@ -1051,7 +1082,17 @@ class MeetingController extends Controller
                     return null;
                 }
 
-                return $this->zoomNoticeResult($this->meetingModel->find($id), 'zoom_created');
+                $current = $this->meetingModel->find($id);
+                $notice = $this->zoomNoticeResult($current, 'zoom_created');
+                try {
+                    $this->notifyGroupZoomLink($meeting, $current);
+                } catch (\Throwable $e) {
+                    log_message('error', 'Could not queue group Zoom link notice for meeting {id}.', ['id' => $id]);
+
+                    $notice .= ' Notifikasi grup gagal masuk antrean.';
+                }
+
+                return $notice;
             });
             if ($notice === null) {
                 return redirect()->back()->with('error', 'Zoom belum terhubung. Periksa zoom:reconcile list sebelum mencoba lagi.');
@@ -1139,7 +1180,10 @@ class MeetingController extends Controller
                         $this->managedZoom->stageRemove($meeting);
                     }
 
-                    return $this->meetingModel->find($id);
+                    $saved = $this->meetingModel->find($id);
+                    $this->notifyGroupZoomLink($meeting, $saved);
+
+                    return $saved;
                 });
                 if ($current === false) {
                     return false;
@@ -1309,16 +1353,19 @@ class MeetingController extends Controller
             $message = "*[Meetingku]*\n❌ Meeting telah dibatalkan\n\n*Nama Kegiatan*: {$namaKegiatan}\n*Waktu*: {$waktu}\n\nLink Zoom untuk booking ini tidak berlaku.";
         } else {
             $title = match ($type) {
-                'zoom_created' => '✅ Pengajuan meeting Anda telah disetujui',
+                'meeting_approved' => '✅ Meeting Anda disetujui',
+                'zoom_created' => '✅ Link Zoom untuk meeting yang disetujui telah tersedia',
                 'zoom_manual_created' => '✅ Link Zoom meeting telah tersedia',
                 'zoom_manual_updated' => '📝 Link Zoom meeting telah diubah',
                 'zoom_updated' => '📝 Jadwal Zoom meeting telah diubah',
                 default => throw new RuntimeException('Unknown meeting notification type.'),
             };
             $message = "*[Meetingku]*\n{$title}\n\n*Nama Kegiatan*: {$namaKegiatan}\n*Tempat*: {$tempat}\n*Waktu*: {$waktu}";
-            $message .= "\n\n🔗 *Link Join (Peserta)*:\n" . ($meeting['zoom_join_url'] ?? '-');
-            if (!empty($meeting['start_token'])) {
-                $message .= "\n\n🖥️ *Link Host (H-1 jam)*:\n" . base_url('zoom/start/' . $meeting['start_token']);
+            if (!empty($meeting['zoom_join_url'])) {
+                $message .= "\n\n🔗 *Link Join (Peserta)*:\n" . $meeting['zoom_join_url'];
+                if (!empty($meeting['start_token'])) {
+                    $message .= "\n\n🖥️ *Link Host (H-1 jam)*:\n" . base_url('zoom/start/' . $meeting['start_token']);
+                }
             }
         }
         $queued = $this->sendWhatsAppMessage($pegawai['no_hp'], $message, [
@@ -1328,7 +1375,7 @@ class MeetingController extends Controller
             'meta_revision' => MeetingNotice::revision($meeting, $type),
         ]);
         if (!$queued) {
-            throw new RuntimeException('Could not queue the Zoom notice.');
+            throw new RuntimeException('Could not queue the applicant notice.');
         }
 
         return true;

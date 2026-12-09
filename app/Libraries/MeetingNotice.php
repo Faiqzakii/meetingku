@@ -16,10 +16,41 @@ final class MeetingNotice
 
     public static function revision(array $meeting, string $kind = ''): string
     {
+        if ($kind === 'meeting_zoom_link') {
+            return hash('sha256', (string) ($meeting['zoom_join_url'] ?? ''));
+        }
+
+        return self::bookingRevision($meeting, $kind !== 'edit_meeting', !in_array($kind, ['edit_meeting', 'meeting_cancelled'], true));
+    }
+
+    public static function matchesRevision(array $meeting, string $kind, string $revision): bool
+    {
+        if (hash_equals(self::revision($meeting, $kind), $revision)) {
+            return true;
+        }
+        if ($kind !== 'edit_meeting') {
+            return false;
+        }
+
+        // Older edit notices included the approval status in their revision.
+        foreach (['pending', 'approved'] as $status) {
+            if (hash_equals(self::bookingRevision(array_replace($meeting, ['status' => $status]), true, false), $revision)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function bookingRevision(array $meeting, bool $includeStatus, bool $includeZoom): string
+    {
         $fields = [
-            'pegawai_id', 'ruangan_id', 'nama_keg', 'waktu_mulai', 'waktu_selesai', 'jumlah_peserta', 'status',
+            'pegawai_id', 'ruangan_id', 'nama_keg', 'waktu_mulai', 'waktu_selesai', 'jumlah_peserta',
         ];
-        if ($kind !== 'edit_meeting' && $kind !== 'meeting_cancelled') {
+        if ($includeStatus) {
+            $fields[] = 'status';
+        }
+        if ($includeZoom) {
             array_push($fields, 'zoom_meeting_id', 'zoom_source_meeting_id', 'zoom_join_url', 'zoom_start_url', 'start_token');
         }
         $values = [];
@@ -31,6 +62,13 @@ final class MeetingNotice
         $values[] = $facilities;
 
         return hash('sha256', serialize($values));
+    }
+
+    public static function zoomLinkMessage(array $meeting): string
+    {
+        return "*[Meetingku]*\nTautan Zoom meeting diperbarui.\n\n"
+            . '*Nama Kegiatan*: ' . $meeting['nama_keg'] . "\n"
+            . 'Cek detail meeting di MeetingKu sebelum bergabung.';
     }
 
     public static function newMessage(array $meeting, array $room, ?array $employee): string
@@ -52,7 +90,9 @@ final class MeetingNotice
             . "*Waktu*: {$time}\n"
             . "*Status*: {$status}\n"
             . '*Fasilitas*: ' . ($facilities !== '' ? $facilities : '-') . "\n"
-            . '*Oleh*: ' . ($employee['nama'] ?? '');
+            . '*Oleh*: ' . ($employee['nama'] ?? '')
+            . ($meeting['status'] === 'approved' && !empty($meeting['zoom_join_url'])
+                ? "\n\nTautan Zoom tersedia di detail meeting di MeetingKu." : '');
     }
 
     public static function scheduledAt(string $start, ?int $now = null): string

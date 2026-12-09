@@ -524,6 +524,65 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $this->assertSame('cancelled', $this->queue->find($invalid)['status']);
     }
 
+    public function testWorkerSuppressesLegacyStatusOnlyEditsButDeliversTheCurrentApprovalAndChanges(): void
+    {
+        $this->migration->up();
+        $meetingId = $this->agendaMeeting('Approved booking', date('Y-m-d', strtotime('tomorrow')), 'pending');
+        $this->peerDb->table('meeting')->where('id', $meetingId)->update([
+            'pegawai_id' => 1,
+            'zoom_join_url' => 'https://us02web.zoom.us/j/11111111111',
+        ]);
+        $meetings = new MeetingModel($this->queueDb);
+        $before = $meetings->find($meetingId);
+        $scope = ['meta_meeting_id' => $meetingId];
+        $edit = $this->insert([
+            'meta_kind' => 'edit_meeting', 'meta_revision' => MeetingNotice::revision($before, 'edit_meeting'),
+            'message' => 'New schedule notice',
+        ] + $scope);
+        $legacyEdit = $this->insert([
+            'meta_kind' => 'edit_meeting', 'meta_revision' => MeetingNotice::revision($before, 'meeting_cancelled'),
+            'message' => "*[Meetingku]*\nTerdapat edit detail meeting\n\n*Perubahan*:\n• *Waktu*: 08:00 → 09:00",
+        ] + $scope);
+        $this->peerDb->table('meeting')->where('id', $meetingId)->update(['status' => 'approved']);
+        $current = $meetings->find($meetingId);
+        $statusOnly = $this->insert([
+            'meta_kind' => 'edit_meeting', 'meta_revision' => MeetingNotice::revision($current, 'meeting_cancelled'),
+            'message' => "*[Meetingku]*\nTerdapat edit detail meeting\n\n*Perubahan*:\n• *Status*: pending → approved",
+        ] + $scope);
+        $approval = [
+            'meta_kind' => 'meeting_approved', 'meta_revision' => MeetingNotice::revision($current, 'meeting_approved'),
+            'meta_pegawai_id' => 1, 'message' => 'Meeting Anda disetujui',
+        ] + $scope;
+        $oldNumber = $this->insert(['to_number' => '628123457'] + $approval);
+        $applicant = $this->insert(['to_number' => '628123456'] + $approval);
+        $link = $this->insert([
+            'meta_kind' => 'meeting_zoom_link', 'meta_revision' => MeetingNotice::revision($current, 'meeting_zoom_link'),
+            'message' => 'Old name should not be sent',
+        ] + $scope);
+        $seen = [];
+        $http = $this->createMock(CURLRequest::class);
+        $http->expects($this->exactly(4))->method('request')->willReturnCallback(function ($method, $url, $options) use (&$seen): Response {
+            $seen[] = [$options['json']['phone'], $options['json']['message']];
+
+            return $this->response(200, ['code' => 'SUCCESS', 'results' => ['message_id' => 'verified-notice']]);
+        });
+        Services::injectMock('curlrequest', $http);
+
+        $this->assertSame(6, $this->processBatch(10));
+        $this->assertSame([
+            [self::GROUP_ID, 'New schedule notice'],
+            [self::GROUP_ID, "*[Meetingku]*\nTerdapat edit detail meeting\n\n*Perubahan*:\n• *Waktu*: 08:00 → 09:00"],
+            ['628123456@s.whatsapp.net', 'Meeting Anda disetujui'],
+            [self::GROUP_ID, MeetingNotice::zoomLinkMessage($current)],
+        ], $seen);
+        foreach ([$edit, $legacyEdit, $applicant, $link] as $sent) {
+            $this->assertSame('sent', $this->queue->find($sent)['status']);
+        }
+        foreach ([$statusOnly, $oldNumber] as $cancelled) {
+            $this->assertSame('cancelled', $this->queue->find($cancelled)['status']);
+        }
+    }
+
     public function testWorkerGuardsAutomaticSummariesWithoutBlockingIntentionalManualSends(): void
     {
         $this->migration->up();

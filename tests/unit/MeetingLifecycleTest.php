@@ -76,6 +76,78 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->assertSame('Meeting sudah berubah atau form telah dikirim. Periksa data terbaru.', session()->getFlashdata('error'));
     }
 
+    public function testApprovalRefreshesPendingHMinusTwoAndNotifiesOnlyTheApplicant(): void
+    {
+        $this->db->table('pegawai')->where('id', 1)->update(['no_hp' => '62800000123']);
+        $id = $this->booking(new DateTimeImmutable('+4 days noon'));
+        $meeting = $this->bookings->find($id);
+        $scheduledAt = MeetingNotice::scheduledAt($meeting['waktu_mulai']);
+        $group = $this->queue->insert([
+            'to_number' => MeetingNotice::groupId(), 'meta_kind' => 'new_meeting', 'meta_meeting_id' => $id,
+            'message' => 'Menunggu persetujuan', 'status' => 'pending', 'attempts' => 0, 'scheduled_at' => $scheduledAt,
+        ]);
+
+        $this->action('updateStatus', $id, ['status' => 'approved', 'booking_version' => MeetingModel::formVersion($meeting)]);
+
+        $this->assertSame('approved', $this->bookings->find($id)['status']);
+        $this->assertCount(2, $this->queue->findAll());
+        $initial = $this->queue->find($group);
+        $this->assertSame($scheduledAt, $initial['scheduled_at']);
+        $this->assertStringContainsString('*Status*: Disetujui', $initial['message']);
+        $approval = $this->queue->where('meta_kind', 'meeting_approved')->first();
+        $this->assertSame('62800000123', $approval['to_number']);
+        $this->assertStringContainsString('Meeting Anda disetujui', $approval['message']);
+        $this->assertStringNotContainsString('Link Join', $approval['message']);
+    }
+
+    public function testApprovalOfAnAnnouncedMeetingDoesNotReplaceThePendingScheduleNotice(): void
+    {
+        $this->db->table('pegawai')->where('id', 1)->update(['no_hp' => '62800000123']);
+        $start = new DateTimeImmutable('+4 days noon');
+        $id = $this->booking($start);
+        $join = 'https://us02web.zoom.us/j/11111111111';
+        $this->bookings->update($id, ['zoom_join_url' => $join]);
+        $this->queue->insert([
+            'to_number' => MeetingNotice::groupId(), 'meta_kind' => 'new_meeting', 'meta_meeting_id' => $id,
+            'message' => 'Sudah diumumkan', 'status' => 'sent',
+        ]);
+        $this->action('update', $id, $this->editPayload($this->bookings->find($id), $start->modify('+1 day'), 'Agenda pengujian'));
+        $schedule = $this->queue->where('meta_kind', 'edit_meeting')->first();
+        $this->assertStringContainsString('*Waktu*:', $schedule['message']);
+        $this->assertStringNotContainsString('*Status*:', $schedule['message']);
+
+        $meeting = $this->bookings->find($id);
+        $this->action('updateStatus', $id, ['status' => 'approved', 'booking_version' => MeetingModel::formVersion($meeting)]);
+
+        $edit = $this->queue->where('meta_kind', 'edit_meeting')->findAll();
+        $this->assertSame([$schedule['id']], array_column($edit, 'id'));
+        $this->assertSame('pending', $edit[0]['status']);
+        $approval = $this->queue->where('meta_kind', 'meeting_approved')->first();
+        $this->assertSame('62800000123', $approval['to_number']);
+        $this->assertStringContainsString($join, $approval['message']);
+    }
+
+    public function testReturningToPendingKeepsTheGroupUpdateAndCancelsAnUnsentPrivateApproval(): void
+    {
+        $this->db->table('pegawai')->where('id', 1)->update(['no_hp' => '62800000123']);
+        $id = $this->booking(new DateTimeImmutable('+4 days noon'));
+        $this->queue->insert([
+            'to_number' => MeetingNotice::groupId(), 'meta_kind' => 'new_meeting', 'meta_meeting_id' => $id,
+            'message' => 'Sudah diumumkan', 'status' => 'sent',
+        ]);
+        foreach (['approved', 'pending'] as $status) {
+            $this->action('updateStatus', $id, [
+                'status' => $status, 'booking_version' => MeetingModel::formVersion($this->bookings->find($id)),
+            ]);
+        }
+
+        $approval = $this->queue->where('meta_kind', 'meeting_approved')->first();
+        $this->assertSame('cancelled', $approval['status']);
+        $pending = $this->queue->where('status', 'pending')->findAll();
+        $this->assertSame(['edit_meeting'], array_column($pending, 'meta_kind'));
+        $this->assertStringContainsString('approved → pending', $pending[0]['message']);
+    }
+
     public function testManualZoomDoesNotClaimItSentWhatsAppAndOnlyQueuesWithARecipient(): void
     {
         $id = $this->booking(new DateTimeImmutable('+4 days noon'), 1, 'approved');
@@ -98,6 +170,29 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->assertSame('62800000123', $queued['to_number']);
         $this->assertSame(1, (int) $queued['meta_pegawai_id']);
         $this->assertStringContainsString('Notifikasi WhatsApp masuk antrean', session()->getFlashdata('success'));
+    }
+
+    public function testManualZoomLinkChangeNotifiesAnAlreadyAnnouncedGroupWithoutSharingTheLink(): void
+    {
+        $id = $this->booking(new DateTimeImmutable('+4 days noon'), 1, 'approved');
+        $this->queue->insert([
+            'to_number' => MeetingNotice::groupId(), 'meta_kind' => 'new_meeting', 'meta_meeting_id' => $id,
+            'message' => 'Sudah diumumkan', 'status' => 'sent',
+        ]);
+        $prior = null;
+        foreach (['https://us02web.zoom.us/j/11111111111', 'https://us02web.zoom.us/j/22222222222'] as $link) {
+            $payload = ['booking_version' => MeetingModel::formVersion($this->bookings->find($id)), 'zoom_join_url' => $link];
+            $this->action('updateManualZoomJoin', $id, $payload);
+            $pending = $this->queue->where('status', 'pending')->findAll();
+            $this->assertSame(['meeting_zoom_link'], array_column($pending, 'meta_kind'));
+            $this->assertSame(MeetingNotice::groupId(), $pending[0]['to_number']);
+            $this->assertStringContainsString('Cek detail meeting di MeetingKu', $pending[0]['message']);
+            $this->assertStringNotContainsString($link, $pending[0]['message']);
+            if ($prior !== null) {
+                $this->assertSame('cancelled', $this->queue->find($prior)['status']);
+            }
+            $prior = $pending[0]['id'];
+        }
     }
 
     public function testCancellingKeepsHistoryAndDoesNotLeaveAnOlderEditPending(): void

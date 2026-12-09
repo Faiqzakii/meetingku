@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refresh H-2 notifications after booking edits, reject obsolete or misdirected messages, and hold unresolved deliveries after restore.
 - Reject stale edits and expired employee sessions. Check room availability and include overnight bookings in daily agendas.
 - Track incomplete Zoom operations for reconciliation, and distinguish queued notifications from confirmed sends.
+- Send approval confirmations to applicants instead of posting status-only edits to the WhatsApp group. Keep group notices for changes that affect participants.
 
 ### Changed — GOWA provider (2026-11-06)
 - Replaced the WAHA adapter with external GOWA at `https://gowa.kaltarastats.id`, using case-sensitive device ID `Meetingku` through `X-Device-Id` on status and send requests. Device management/pairing remains in the external dashboard.
