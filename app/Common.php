@@ -50,3 +50,59 @@ if (! function_exists('bool_val')) {
         return (bool) $value;
     }
 }
+
+if (! function_exists('user_initials')) {
+    /**
+     * Extract 1–2 display initials from a user name safely across Unicode,
+     * grapheme clusters (emoji/ZWJ), whitespace, and generational suffixes.
+     */
+    function user_initials(?string $name): string
+    {
+        $clean = trim((string) preg_replace('/\s+/u', ' ', (string) $name));
+        if ($clean === '') {
+            return '?';
+        }
+
+        $firstGrapheme = static function (string $word): string {
+            if (function_exists('grapheme_substr')) {
+                $g = grapheme_substr($word, 0, 1);
+                if (is_string($g) && $g !== '') {
+                    return mb_strtoupper($g, 'UTF-8');
+                }
+            }
+            if (preg_match('/\X/u', $word, $m)) {
+                return mb_strtoupper($m[0], 'UTF-8');
+            }
+            return mb_strtoupper(mb_substr($word, 0, 1, 'UTF-8'), 'UTF-8');
+        };
+
+        $words = preg_split('/\s+/u', $clean, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        // Drop trailing generational suffixes (Jr, Sr, II, III, IV) when multiple words exist
+        $suffixes = ['jr', 'jr.', 'sr', 'sr.', 'ii', 'iii', 'iv', 'v'];
+        while (count($words) > 1 && in_array(mb_strtolower(end($words), 'UTF-8'), $suffixes, true)) {
+            array_pop($words);
+        }
+
+        // Skip leading non-letter emoji/symbol tokens if a real word follows
+        $letterWords = array_values(array_filter(
+            $words,
+            static fn(string $w): bool => (bool) preg_match('/\p{L}/u', $w)
+        ));
+        if ($letterWords !== []) {
+            $words = $letterWords;
+        }
+
+        if (count($words) >= 2) {
+            return $firstGrapheme($words[0]) . $firstGrapheme($words[count($words) - 1]);
+        }
+
+        // Single word (e.g. "Jo", "J", "王秀英"): up to 2 graphemes
+        $word = $words[0];
+        if (preg_match_all('/\X/u', $word, $matches) && ! empty($matches[0])) {
+            $slice = array_slice($matches[0], 0, 2);
+            return mb_strtoupper(implode('', $slice), 'UTF-8');
+        }
+
+        return mb_strtoupper(mb_substr($word, 0, 2, 'UTF-8'), 'UTF-8');
+    }
+}

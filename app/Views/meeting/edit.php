@@ -45,7 +45,7 @@
                     </select>
                 </div>
 
-                <div class="field" id="participants_container">
+                <div class="field reveal-field" id="participants_container">
                     <label class="field-label" for="jumlah_peserta">Jumlah peserta</label>
                     <input class="input" type="number" id="jumlah_peserta" name="jumlah_peserta"
                            value="<?= esc(old('jumlah_peserta', $meeting['jumlah_peserta'] ?? ''), 'attr') ?>"
@@ -88,7 +88,7 @@
                     </select>
                 </div>
 
-                <div class="field col-span-2" id="fasilitas_container">
+                <div class="field col-span-2 reveal-field" id="fasilitas_container">
                     <label class="field-label">Fasilitas rapat</label>
                     <?php
                         $fasilitasArr = [];
@@ -132,7 +132,7 @@
                             <span>Lainnya</span>
                         </label>
                         <input type="text" id="fasilitas_lainnya_text" name="fasilitas_lainnya"
-                               class="input check-pill-wide <?= !$hasLainnya ? 'hidden' : '' ?>"
+                               class="input check-pill-wide reveal-field <?= !$hasLainnya ? 'hidden' : '' ?>"
                                maxlength="200"
                                data-rule-label="Fasilitas lainnya"
                                data-rule-max="200"
@@ -185,8 +185,10 @@
                     <i class="fas fa-times" aria-hidden="true"></i> Batal
                 </a>
                 <button type="submit" id="editSubmitBtn" class="btn btn-primary">
-                    <i class="fas fa-floppy-disk" aria-hidden="true"></i>
-                    <span id="editSubmitText">Simpan perubahan</span>
+                    <span class="btn-label-stack">
+                        <span id="editSubmitText"><i class="fas fa-floppy-disk" aria-hidden="true"></i> Simpan perubahan</span>
+                        <span id="editSubmitBusy" data-hidden aria-hidden="true"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Menyimpan…</span>
+                    </span>
                 </button>
             </div>
         </form>
@@ -215,15 +217,15 @@
     <?php if (session()->getFlashdata('success')): ?>
         <div class="toast-notification toast-success" id="flashToast">
             <div class="toast-icon"><i class="fas fa-check"></i></div>
-            <span><?= session()->getFlashdata('success') ?></span>
-            <button class="toast-close" onclick="this.parentElement.classList.add('toast-hiding');setTimeout(()=>this.parentElement.remove(),300)"><i class="fas fa-times"></i></button>
+            <span><?= esc(session()->getFlashdata('success')) ?></span>
+            <button class="toast-close" type="button" aria-label="Tutup notifikasi" onclick="window.dismissToast(this.parentElement)"><i class="fas fa-times" aria-hidden="true"></i></button>
         </div>
     <?php endif; ?>
     <?php if (session()->getFlashdata('error')): ?>
         <div class="toast-notification toast-error" id="flashToast">
             <div class="toast-icon"><i class="fas fa-exclamation"></i></div>
-            <span><?= session()->getFlashdata('error') ?></span>
-            <button class="toast-close" onclick="this.parentElement.classList.add('toast-hiding');setTimeout(()=>this.parentElement.remove(),300)"><i class="fas fa-times"></i></button>
+            <span><?= esc(session()->getFlashdata('error')) ?></span>
+            <button class="toast-close" type="button" aria-label="Tutup notifikasi" onclick="window.dismissToast(this.parentElement)"><i class="fas fa-times" aria-hidden="true"></i></button>
         </div>
     <?php endif; ?>
 </div>
@@ -320,24 +322,32 @@ document.addEventListener('DOMContentLoaded', function() {
     if (ruanganSelect && fasilitasContainer) {
         ruanganSelect.addEventListener('change', toggleFasilitas);
         toggleFasilitas();
+        if (editForm) editForm.setAttribute('data-reveal-ready', '');
     }
 
     // Prevent double submit
     const form = document.getElementById('editMeetingForm');
     const submitBtn = document.getElementById('editSubmitBtn');
     const submitText = document.getElementById('editSubmitText');
+    const submitBusy = document.getElementById('editSubmitBusy');
     if (form && submitBtn) {
-        form.addEventListener('submit', function() {
+        form.addEventListener('submit', function(e) {
+            if (e.defaultPrevented) return;
             submitBtn.disabled = true;
-            submitText.textContent = 'Menyimpan...';
-            setTimeout(function() { submitBtn.disabled = false; submitText.textContent = 'Simpan Perubahan'; }, 5000);
+            if (submitText) { submitText.setAttribute('data-hidden', ''); submitText.setAttribute('aria-hidden', 'true'); }
+            if (submitBusy) { submitBusy.removeAttribute('data-hidden'); submitBusy.setAttribute('aria-hidden', 'false'); }
+            setTimeout(function() {
+                submitBtn.disabled = false;
+                if (submitText) { submitText.removeAttribute('data-hidden'); submitText.removeAttribute('aria-hidden'); }
+                if (submitBusy) { submitBusy.setAttribute('data-hidden', ''); submitBusy.setAttribute('aria-hidden', 'true'); }
+            }, 5000);
         });
     }
 
-    // Auto-hide toast
+    // Auto-hide toast (pauses on hover, focus, or hidden tab)
     var toast = document.getElementById('flashToast');
     if (toast) {
-        setTimeout(function() { toast.classList.add('toast-hiding'); setTimeout(function(){ toast.remove(); }, 300); }, 4000);
+        window.attachToastTimer(toast, 4000);
     }
 });
 </script>

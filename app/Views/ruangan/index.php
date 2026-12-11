@@ -79,7 +79,7 @@
         <div class="card-section ruangan-filters">
             <div class="field">
                 <label class="visually-hidden" for="searchRuangan">Cari ruangan</label>
-                <input type="search" id="searchRuangan" class="input" placeholder="Cari nama ruangan...">
+                <input type="search" id="searchRuangan" class="input" placeholder="Cari nama ruangan..." enterkeyhint="search">
             </div>
             <div class="chip-row" role="group" aria-label="Filter tipe ruangan">
                 <button type="button" class="chip is-active" data-filter-type="" aria-pressed="true">Semua</button>
@@ -262,8 +262,8 @@ document.addEventListener('DOMContentLoaded', function() {
     var toast = document.getElementById('flashToast');
     if (toast) {
         var c = toast.querySelector('.toast-close');
-        if (c) c.addEventListener('click', function() { toast.classList.add('toast-hiding'); setTimeout(function(){ toast.remove(); }, 250); });
-        setTimeout(function() { toast.classList.add('toast-hiding'); setTimeout(function(){ toast.remove(); }, 250); }, 4000);
+        if (c) c.addEventListener('click', function() { window.dismissToast(toast); });
+        window.attachToastTimer(toast, 4000);
     }
 });
 </script>

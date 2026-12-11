@@ -33,10 +33,10 @@
     <div class="card-section" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
         <div class="field" style="flex:1;min-width:240px;">
             <label class="visually-hidden" for="searchPegawai">Cari pegawai</label>
-            <input type="search" id="searchPegawai" class="input" placeholder="Cari nama, NIP, atau username...">
+            <input type="search" id="searchPegawai" class="input" placeholder="Cari nama, NIP, atau username..." enterkeyhint="search">
         </div>
-        <span role="status" class="field-help">
-            <span id="rowCount"><?= count($pegawai) ?></span> dari <?= count($pegawai) ?> pegawai
+        <span role="status" class="field-help tabular-nums">
+            <span id="rowCount" style="display:inline-block;min-width:3ch;text-align:right;"><?= esc(number_format(count($pegawai), 0, ',', '.')) ?></span> dari <?= esc(number_format(count($pegawai), 0, ',', '.')) ?> pegawai
         </span>
     </div>
     <div class="card-divider"></div>
@@ -65,16 +65,16 @@
                 <?php else: ?>
                     <?php foreach ($pegawai as $i => $p): ?>
                         <tr data-search="<?= esc(strtolower(($p['nama'] ?? '') . ' ' . ($p['nip'] ?? '') . ' ' . ($p['username'] ?? '')), 'attr') ?>">
-                            <td style="color:var(--mute);font-family:ui-monospace,monospace;font-size:.75rem;text-align:center;"><?= $i + 1 ?></td>
+                            <td class="tabular-nums" style="color:var(--mute);font-family:ui-monospace,monospace;font-size:.75rem;text-align:center;"><?= $i + 1 ?></td>
                             <td class="cell-truncate" style="max-width:280px;" title="<?= esc($p['nama'], 'attr') ?>">
                                 <div style="display:flex;align-items:center;gap:10px;min-width:0;">
                                     <span class="user-avatar" style="width:28px;height:28px;font-size:.65rem;flex-shrink:0;">
-                                        <?= esc(strtoupper(mb_substr($p['nama'], 0, 2))) ?>
+                                        <?= esc(user_initials($p['nama'] ?? '')) ?>
                                     </span>
                                     <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><?= esc($p['nama']) ?></span>
                                 </div>
                             </td>
-                            <td style="font-family:ui-monospace,monospace;font-size:.8rem;color:var(--body);white-space:nowrap;"><?= esc($p['nip']) ?></td>
+                            <td class="tabular-nums" style="font-family:ui-monospace,monospace;font-size:.8rem;color:var(--body);white-space:nowrap;"><?= esc($p['nip']) ?></td>
                             <td>
                                 <?php if (bool_val($p['is_admin'] ?? false)): ?>
                                     <span class="badge-status badge-primary">Admin</span>
@@ -162,6 +162,7 @@
                             <label class="field-label" for="add_username">Username</label>
                             <input class="input" type="text" id="add_username" name="username" placeholder="Untuk login" required
                                    minlength="3" maxlength="25"
+                                   autocapitalize="none" autocorrect="off"
                                    data-rule-label="Username"
                                    data-rule-min="3" data-rule-max="25">
                         </div>
@@ -262,7 +263,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 tr.hidden = !match;
                 if (match) visible++;
             });
-            if (rowCount) rowCount.textContent = visible;
+            if (rowCount) rowCount.textContent = new Intl.NumberFormat('id-ID').format(visible);
             noMatches.hidden = visible !== 0;
         });
     }
@@ -279,10 +280,8 @@ document.addEventListener('DOMContentLoaded', function() {
     var toast = document.getElementById('flashToast');
     if (toast) {
         var c = toast.querySelector('.toast-close');
-        if (c) c.addEventListener('click', function() { toast.classList.add('toast-hiding'); setTimeout(function(){ toast.remove(); }, 250); });
-        if (!toast.hasAttribute('data-persistent')) {
-            setTimeout(function() { toast.classList.add('toast-hiding'); setTimeout(function(){ toast.remove(); }, 250); }, 4000);
-        }
+        if (c) c.addEventListener('click', function() { window.dismissToast(toast); });
+        window.attachToastTimer(toast, 4000);
     }
 });
 </script>

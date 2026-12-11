@@ -70,6 +70,7 @@
                 <label class="field-label" for="username">Username</label>
                 <input class="input" type="text" id="username" name="username" value="<?= esc(old('username', $pegawai['username']), 'attr') ?>" required
                        minlength="3" maxlength="25"
+                       autocapitalize="none" autocorrect="off"
                        data-rule-label="Username"
                        data-rule-min="3" data-rule-max="25">
             </div>

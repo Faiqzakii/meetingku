@@ -5,6 +5,9 @@
     --button-neutral-hover: #f5f5f5;
     --button-neutral-active: #ebebeb;
     --control-target: 24px;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 @media (pointer: coarse) {
@@ -29,7 +32,10 @@
     text-decoration: none;
     cursor: pointer;
     user-select: none;
-    transition: background .15s, color .15s, border-color .15s;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: manipulation;
+    transition: background-color .15s, color .15s, border-color .15s, transform 160ms var(--ease-out);
 }
 
 .btn:disabled, .btn.is-disabled { opacity: .55; cursor: not-allowed; }
@@ -40,7 +46,7 @@
 .btn.btn-secondary { background: var(--surface, #fff); color: var(--ink, #0f172a); border-color: var(--border-strong, #cbd5e1); }
 .btn.btn-ghost { background: transparent; color: var(--ink, #0f172a); }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
     .btn-primary:where(:not(:disabled, .is-disabled)):hover { background: var(--button-primary-hover); }
     .btn:is(.btn-secondary, .btn-ghost):where(:not(:disabled, .is-disabled)):hover {
         background: var(--button-neutral-hover);
@@ -48,6 +54,7 @@
     }
 }
 
+.btn:where(:not(:disabled, .is-disabled)):active { transform: scale(.97); }
 .btn-primary:where(:not(:disabled, .is-disabled)):active { background: var(--button-primary-active); }
 .btn:is(.btn-secondary, .btn-ghost):where(:not(:disabled, .is-disabled)):active {
     background: var(--button-neutral-active);
@@ -58,5 +65,6 @@
 .btn-icon { padding: 0; inline-size: 36px; block-size: 36px; }
 
 @media (prefers-reduced-motion: reduce) {
-    .btn { transition: none; }
+    .btn { transition: background-color .15s, color .15s, border-color .15s; }
+    .btn:where(:not(:disabled, .is-disabled)):active { transform: none; }
 }

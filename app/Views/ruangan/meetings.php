@@ -52,10 +52,10 @@ $backUrl = $loggedIn
                     ?>
                     <li style="border:1px solid var(--border);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-start;">
                         <div style="min-width:0;flex:1;">
-                            <h3 class="clamp-1" style="font-size:.95rem;font-weight:700;color:var(--ink);margin:0 0 4px;" title="<?= esc($meeting['nama_keg'], 'attr') ?>">
+                            <h3 class="clamp-2" style="font-size:.95rem;font-weight:700;color:var(--ink);margin:0 0 4px;" title="<?= esc($meeting['nama_keg'], 'attr') ?>">
                                 <?= esc($meeting['nama_keg']) ?>
                             </h3>
-                            <p class="clamp-1" style="margin:0;color:var(--body);font-size:.8125rem;">
+                            <p class="tabular-nums" style="margin:0;color:var(--body);font-size:.8125rem;overflow-wrap:anywhere;">
                                 <i class="fas fa-clock" aria-hidden="true" style="color:var(--mute);"></i>
                                 <?= $start->format($start->format('Y-m-d') === $date ? 'H:i' : 'd/m H:i') ?>
                                 –

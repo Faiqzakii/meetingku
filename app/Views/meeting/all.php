@@ -37,15 +37,15 @@
 <search aria-label="Filter riwayat meeting">
 <form id="filterForm" action="<?= base_url('meeting/all') ?>" method="GET" class="card" style="padding:16px;margin-bottom:20px;">
     <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;">
-        <div class="field" style="min-width:160px;">
+        <div class="field" style="flex:1 1 150px;min-width:0;">
             <label class="field-label" for="start_date"><i class="fas fa-calendar" aria-hidden="true"></i> Dari</label>
             <input class="input" type="date" id="start_date" name="start_date" value="<?= esc($startDate, 'attr') ?>">
         </div>
-        <div class="field" style="min-width:160px;">
+        <div class="field" style="flex:1 1 150px;min-width:0;">
             <label class="field-label" for="end_date"><i class="fas fa-calendar" aria-hidden="true"></i> Sampai</label>
             <input class="input" type="date" id="end_date" name="end_date" value="<?= esc($endDate, 'attr') ?>">
         </div>
-        <div class="field" style="min-width:160px;">
+        <div class="field" style="flex:1 1 150px;min-width:0;">
             <label class="field-label" for="status">Status</label>
             <select class="input" id="status" name="status">
                 <option value="all"      <?= $statusFilter === 'all' ? 'selected' : '' ?>>Semua</option>
@@ -55,9 +55,9 @@
                 <option value="cancelled" <?= $statusFilter === 'cancelled' ? 'selected' : '' ?>>Dibatalkan</option>
             </select>
         </div>
-        <div class="field" style="flex:1;min-width:200px;">
+        <div class="field" style="flex:2 1 180px;min-width:0;">
             <label class="field-label" for="q">Cari</label>
-            <input class="input" type="search" id="q" name="q" maxlength="100" placeholder="Cari nama kegiatan / ruangan..." value="<?= esc($filters['q'], 'attr') ?>">
+            <input class="input" type="search" id="q" name="q" maxlength="100" placeholder="Cari nama kegiatan / ruangan..." enterkeyhint="search" value="<?= esc($filters['q'], 'attr') ?>">
         </div>
         <div class="row-actions">
             <button type="submit" class="btn btn-primary"><i class="fas fa-filter" aria-hidden="true"></i> Terapkan</button>
@@ -128,7 +128,7 @@
                                 <?= esc($meeting['nama_ruangan']) ?>
                                 <span style="color:var(--mute);">(<?= esc($meeting['tipe']) ?>)</span>
                             </td>
-                            <td style="white-space:nowrap;">
+                            <td class="tabular-nums" style="white-space:nowrap;">
                                 <?= date('d M Y H:i', strtotime($meeting['waktu_mulai'])) ?>
                                 –
                                 <?= date('H:i', strtotime($meeting['waktu_selesai'])) ?>
@@ -254,6 +254,7 @@ document.addEventListener('DOMContentLoaded', function() {
         var url = btn.getAttribute('data-copy') || '';
         if (!url) return;
         navigator.clipboard.writeText(url).then(function() {
+            window.flashCopyFeedback && window.flashCopyFeedback(btn, 'Tersalin');
             window.showToast && window.showToast('Link Zoom disalin.', 'success');
         }, function() {
             window.showToast && window.showToast('Gagal menyalin link.', 'error');
@@ -299,16 +300,12 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
 
-    // Auto-hide toast
+    // Auto-hide toast (pauses on hover, focus, or hidden tab)
     var toast = document.getElementById('flashToast');
     if (toast) {
         var closeBtn = toast.querySelector('.toast-close');
-        if (closeBtn) closeBtn.addEventListener('click', function() {
-            toast.classList.add('toast-hiding'); setTimeout(function() { toast.remove(); }, 250);
-        });
-        setTimeout(function() {
-            toast.classList.add('toast-hiding'); setTimeout(function() { toast.remove(); }, 250);
-        }, 4000);
+        if (closeBtn) closeBtn.addEventListener('click', function() { window.dismissToast(toast); });
+        window.attachToastTimer(toast, 4000);
     }
 });
 </script>

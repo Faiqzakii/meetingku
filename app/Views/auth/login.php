@@ -7,7 +7,9 @@
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#fffefb">
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <title>Login — MeetingKU</title>
 
@@ -18,6 +20,22 @@
     <link href="<?= esc(base_url('css/buttons.css'), 'attr') ?>" rel="stylesheet">
 
     <style>
+        @font-face {
+            font-family: 'Inter Fallback';
+            src: local('Arial');
+            size-adjust: 107%;
+            ascent-override: 90%;
+            descent-override: 22%;
+            line-gap-override: 0%;
+        }
+        @font-face {
+            font-family: 'Plus Jakarta Sans Fallback';
+            src: local('Arial');
+            size-adjust: 105%;
+            ascent-override: 93%;
+            descent-override: 24%;
+            line-gap-override: 0%;
+        }
         :root {
             --canvas: #fffefb;
             --canvas-soft: #f8f4f0;
@@ -39,12 +57,23 @@
             --shadow-1: 0 1px 2px rgba(15, 23, 42, .04);
             --shadow-3: 0 14px 30px rgba(15, 23, 42, .08), 0 4px 10px rgba(15, 23, 42, .04);
             --shadow-focus: 0 0 0 3px var(--primary-ring);
-            --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
-            --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+            --font-display: 'Plus Jakarta Sans', 'Plus Jakarta Sans Fallback', 'Inter', 'Inter Fallback', system-ui, sans-serif;
+            --font-body: 'Inter', 'Inter Fallback', system-ui, -apple-system, sans-serif;
         }
 
         *, *::before, *::after { box-sizing: border-box; }
         html, body { margin: 0; padding: 0; }
+        html {
+            scrollbar-gutter: stable;
+            -webkit-tap-highlight-color: transparent;
+            -webkit-text-size-adjust: 100%;
+            overscroll-behavior-x: none;
+        }
+        :is(.fas, .far, .fab, .fa-solid, .fa-regular, .fa-brands) {
+            display: inline-block;
+            min-width: 1em;
+            text-align: center;
+        }
         body {
             font-family: var(--font-body);
             color: var(--ink);
@@ -52,11 +81,20 @@
                 radial-gradient(circle at 18% 12%, rgba(255, 79, 0, .12), transparent 32rem),
                 radial-gradient(circle at 82% 88%, rgba(255, 79, 0, .08), transparent 28rem),
                 linear-gradient(180deg, var(--canvas) 0%, var(--canvas-soft) 100%);
-            min-height: 100vh;
+            min-height: 100dvh;
+            overscroll-behavior-x: none;
             display: grid;
             place-items: center;
-            padding: 24px;
+            padding:
+                calc(24px + env(safe-area-inset-top, 0px))
+                calc(24px + env(safe-area-inset-right, 0px))
+                calc(24px + env(safe-area-inset-bottom, 0px))
+                calc(24px + env(safe-area-inset-left, 0px));
             -webkit-font-smoothing: antialiased;
+        }
+        button, a, [role="button"] { touch-action: manipulation; }
+        @media (pointer: coarse) {
+            input, textarea, select { font-size: 16px; }
         }
 
         .login-shell { width: 100%; max-width: 420px; }
@@ -64,6 +102,12 @@
         .login-brand {
             display: inline-flex; align-items: center; gap: 10px;
             margin-bottom: 24px;
+            opacity: 1;
+            transform: translateY(0);
+            transition: opacity 260ms var(--ease-out), transform 260ms var(--ease-out);
+        }
+        @starting-style {
+            .login-brand { opacity: 0; transform: translateY(6px); }
         }
         .login-brand-mark {
             width: 38px; height: 38px;
@@ -85,6 +129,12 @@
             border-radius: var(--radius-lg);
             box-shadow: var(--shadow-3);
             padding: 32px;
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            transition: opacity 280ms var(--ease-out) 45ms, transform 280ms var(--ease-out) 45ms;
+        }
+        @starting-style {
+            .login-card { opacity: 0; transform: translateY(10px) scale(.985); }
         }
         .login-title {
             font-family: var(--font-display);
@@ -129,7 +179,6 @@
             border: 1px solid var(--border-strong);
             border-radius: var(--radius-md);
             font: inherit; font-size: .9rem;
-            transition: border-color .15s, box-shadow .15s;
         }
         .field-control input:focus {
             outline: none;
@@ -140,15 +189,25 @@
             padding-inline-end: calc(max(36px, var(--control-target)) + 12px);
         }
         .password-toggle {
-            position: absolute; top: 50%; inset-inline-end: 6px; transform: translateY(-50%);
+            position: absolute; top: 50%; inset-inline-end: 6px; translate: 0 -50%;
         }
 
         .caps-hint {
-            display: none;
-            margin-top: 6px;
+            display: inline-flex; align-items: center; gap: 6px;
+            min-height: 1.25rem;
+            margin-top: 2px;
             font-size: .75rem; color: var(--warning, #d97706);
+            visibility: hidden;
+            opacity: 0;
+            transform: translateY(-4px);
+            transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out), visibility 0s linear 120ms;
         }
-        .caps-hint.is-on { display: inline-flex; align-items: center; gap: 6px; }
+        .caps-hint.is-on {
+            visibility: visible;
+            opacity: 1;
+            transform: translateY(0);
+            transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out), visibility 0s linear 0s;
+        }
 
         .login-submit { width: 100%; min-block-size: 46px; }
 
@@ -158,20 +217,19 @@
             font-size: .75rem; color: var(--mute);
         }
 
-        @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after { animation: none !important; transition: none !important; }
-        }
-
-
         /* Center alert (form validation) */
         .center-alert-backdrop {
             position: fixed; inset: 0; z-index: 10000;
             background: rgba(15, 23, 42, .55);
             display: flex; align-items: center; justify-content: center;
             padding: 1rem;
-            animation: caFadeIn .15s ease-out;
+            opacity: 1;
+            transition: opacity 150ms var(--ease-out);
         }
-        .center-alert-backdrop.is-hiding { animation: caFadeOut .15s ease-in forwards; }
+        @starting-style {
+            .center-alert-backdrop { opacity: 0; }
+        }
+        .center-alert-backdrop.is-hiding { opacity: 0; pointer-events: none; }
         .center-alert {
             background: var(--surface);
             border-radius: var(--radius-md);
@@ -180,7 +238,17 @@
             border-top: 4px solid #d97706;
             max-width: 420px; width: 100%;
             padding: 22px 24px 18px;
-            animation: caPop .18s cubic-bezier(.21,1.02,.73,1);
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+        }
+        @starting-style {
+            .center-alert { opacity: 0; transform: translateY(6px) scale(.97); }
+        }
+        .center-alert-backdrop.is-hiding .center-alert {
+            opacity: 0;
+            transform: translateY(6px) scale(.97);
+            transition-duration: 140ms;
         }
         .center-alert.is-error { border-top-color: var(--danger); }
         .center-alert h5 {
@@ -194,11 +262,29 @@
         .center-alert ul { margin: 6px 0 14px; padding-left: 18px; color: var(--body); font-size: .85rem; line-height: 1.55; }
         .center-alert ul li { margin-bottom: 2px; }
         .center-alert .actions { display:flex; justify-content:flex-end; gap:8px; }
-        @keyframes caFadeIn { from { opacity: 0; } to { opacity: 1; } }
-        @keyframes caFadeOut { to { opacity: 0; } }
-        @keyframes caPop {
-            from { opacity: 0; transform: translateY(-6px) scale(.97); }
-            to { opacity: 1; transform: translateY(0) scale(1); }
+
+        @media (prefers-reduced-motion: reduce) {
+            .login-brand,
+            .login-card,
+            .caps-hint,
+            .caps-hint.is-on,
+            .center-alert,
+            .center-alert-backdrop.is-hiding .center-alert {
+                transform: none;
+                transition: opacity 120ms ease;
+            }
+            .caps-hint {
+                transition: opacity 120ms ease, visibility 0s linear 120ms;
+            }
+            .caps-hint.is-on {
+                transition: opacity 120ms ease, visibility 0s linear 0s;
+            }
+            @starting-style {
+                .login-brand,
+                .login-card,
+                .center-alert { transform: none; }
+            }
+            .center-alert-backdrop { transition: opacity 120ms ease; }
         }
         .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
     </style>
@@ -254,7 +340,7 @@
                            data-rule-label="Username"
                            data-rule-min="3" data-rule-max="50"
                            value="<?= esc(old('username'), 'attr') ?>"
-                           autocomplete="username" autocapitalize="off" autocorrect="off">
+                           autocomplete="username" autocapitalize="none" autocorrect="off" enterkeyhint="next">
                 </div>
             </div>
 
@@ -268,7 +354,7 @@
                            data-rule-label="Password"
                            data-rule-min="3" data-rule-max="100"
                            placeholder="Masukkan password"
-                           autocomplete="current-password">
+                           autocomplete="current-password" enterkeyhint="go">
                     <button type="button" class="btn btn-ghost btn-icon password-toggle" id="togglePassword"
                             aria-label="Tampilkan password" aria-pressed="false">
                         <i class="fas fa-eye" aria-hidden="true"></i>
@@ -373,9 +459,18 @@
         document.body.appendChild(backdrop);
 
         function dismiss() {
+            if (backdrop.classList.contains('is-hiding')) return;
             backdrop.classList.add('is-hiding');
-            setTimeout(function() { backdrop.remove(); }, 150);
             document.removeEventListener('keydown', onKey);
+            var anims = typeof backdrop.getAnimations === 'function' ? backdrop.getAnimations({ subtree: true }) : [];
+            if (anims.length) {
+                Promise.race([
+                    Promise.allSettled(anims.map(function(a) { return a.finished; })),
+                    new Promise(function(r) { setTimeout(r, 250); })
+                ]).then(function() { backdrop.remove(); });
+            } else {
+                backdrop.remove();
+            }
         }
         function onKey(e) {
             if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); dismiss(); }

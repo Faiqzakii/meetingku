@@ -144,12 +144,12 @@
                         };
                     ?>
                     <tr>
-                        <td><?= esc($row['id']) ?></td>
-                        <td><code class="wa-recipient"><?= esc($row['to_number']) ?></code></td>
+                        <td class="tabular-nums"><?= esc($row['id']) ?></td>
+                        <td><code class="wa-recipient tabular-nums"><?= esc($row['to_number']) ?></code></td>
                         <td><span class="badge-status<?= $badgeClass ?>"><?= esc($row['status']) ?></span></td>
-                        <td><?= esc($row['attempts']) ?></td>
-                        <td class="wa-timestamp"><?= esc($row['scheduled_at'] ?? '–') ?></td>
-                        <td class="wa-timestamp"><?= esc($row['sent_at'] ?? '–') ?></td>
+                        <td class="tabular-nums"><?= esc($row['attempts']) ?></td>
+                        <td class="wa-timestamp tabular-nums"><?= esc($row['scheduled_at'] ?? '–') ?></td>
+                        <td class="wa-timestamp tabular-nums"><?= esc($row['sent_at'] ?? '–') ?></td>
                         <td class="wa-queue-error"><?= esc($row['last_error'] ?? '') ?></td>
                     </tr>
                 <?php endforeach; ?>

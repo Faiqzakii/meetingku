@@ -41,16 +41,15 @@
             border: 1px solid var(--border) !important;
             box-shadow: none !important;
             border-radius: var(--radius-sm) !important;
-            font-weight: 500 !important;
+            font-weight: 600 !important;
             font-size: .8125rem !important;
             padding: 6px 12px !important;
             min-inline-size: var(--control-target);
             min-block-size: max(34px, var(--control-target));
             line-height: 1 !important;
             text-transform: capitalize !important;
-            transition: background .15s, color .15s, border-color .15s;
         }
-        @media (hover: hover) {
+        @media (hover: hover) and (pointer: fine) {
             .fc .fc-button-primary:where(:not(:disabled)):hover {
                 background: var(--button-neutral-hover) !important;
                 border-color: var(--border-strong) !important;
@@ -188,9 +187,28 @@
         .fc-timegrid-event.fc-event-status-approved { background: var(--success-soft) !important; }
         .fc-timegrid-event.fc-event-status-pending  { background: var(--warning-soft) !important; }
         .fc-timegrid-event.fc-event-status-rejected { background: var(--danger-soft) !important; }
-        .fc .fc-event:hover { filter: brightness(.97); }
+        @media (hover: hover) and (pointer: fine) {
+            .fc .fc-event:hover { filter: brightness(.97); }
+        }
         .fc .fc-event-time {
             font-weight: 700; opacity: 1; margin-right: 4px;
+        }
+
+        .calendar-shell {
+            position: relative;
+            min-height: 620px;
+        }
+        .calendar-status {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0;
+            pointer-events: none;
+        }
+        @media (max-width: 640px) {
+            .calendar-shell { min-height: 480px; }
         }
 
 </style>
@@ -242,8 +260,8 @@
 </div>
 
 <div class="card">
-    <div class="card-section" style="padding:16px;">
-        <p id="calendarStatus" class="field-help" role="status">Memuat kalender…</p>
+    <div class="card-section calendar-shell" style="padding:16px;">
+        <p id="calendarStatus" class="field-help calendar-status" role="status">Memuat kalender…</p>
         <div id="calendar"></div>
     </div>
 </div>
@@ -282,7 +300,7 @@
                             </select>
                         </div>
 
-                        <div class="field col-half" id="participants_container">
+                        <div class="field col-half reveal-field" id="participants_container">
                             <label class="field-label" for="jumlah_peserta">Jumlah peserta</label>
                             <input class="input" type="number" id="jumlah_peserta" name="jumlah_peserta"
                                    min="1" max="9999" placeholder="0" required
@@ -323,7 +341,7 @@
                             </select>
                         </div>
 
-                        <div class="field col-full" id="fasilitas_container">
+                        <div class="field col-full reveal-field" id="fasilitas_container">
                             <label class="field-label">Fasilitas rapat</label>
                             <div class="check-grid">
                                 <?php
@@ -349,7 +367,7 @@
                                     <span>Lainnya</span>
                                 </label>
                                 <input type="text" id="fasilitas_lainnya_text" name="fasilitas_lainnya"
-                                       class="input check-pill-wide hidden"
+                                       class="input check-pill-wide reveal-field hidden"
                                        maxlength="200"
                                        data-rule-label="Fasilitas lainnya"
                                        data-rule-max="200"
@@ -363,9 +381,12 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Batal</button>
                     <button type="submit" id="submitBtn" class="btn btn-primary">
-                        <span id="submitText">Simpan</span>
-                        <span id="submitSpinner" class="hidden" aria-hidden="true">
-                            <i class="fas fa-spinner fa-spin"></i>
+                        <span class="btn-label-stack">
+                            <span id="submitText">Simpan</span>
+                            <span id="submitSpinner" data-hidden aria-hidden="true">
+                                <i class="fas fa-spinner fa-spin"></i>
+                                <span>Menyimpan…</span>
+                            </span>
                         </span>
                     </button>
                 </div>
@@ -405,54 +426,54 @@
             <div class="modal-body">
                 <div class="space-y-4">
                     <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                        <i class="fas fa-bookmark text-orange-400 mt-0.5"></i>
-                        <div>
+                        <i class="fas fa-bookmark text-orange-400 mt-0.5 flex-shrink-0"></i>
+                        <div class="min-w-0 flex-1">
                             <label class="block text-xs font-semibold text-gray-500 uppercase tracking-wide">Nama Kegiatan</label>
-                            <p id="eventTitle" class="text-sm font-semibold text-gray-900 mt-0.5"></p>
+                            <p id="eventTitle" class="text-sm font-semibold text-gray-900 mt-0.5" style="overflow-wrap:anywhere;"></p>
                         </div>
                     </div>
-                    <div class="grid grid-cols-2 gap-3">
-                        <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                            <i class="fas fa-door-open text-orange-400 mt-0.5"></i>
-                            <div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg min-w-0">
+                            <i class="fas fa-door-open text-orange-400 mt-0.5 flex-shrink-0"></i>
+                            <div class="min-w-0 flex-1">
                                 <label class="block text-xs font-semibold text-gray-500 uppercase tracking-wide">Ruangan</label>
-                                <p id="eventRoom" class="text-sm text-gray-900 mt-0.5"></p>
+                                <p id="eventRoom" class="text-sm text-gray-900 mt-0.5" style="overflow-wrap:anywhere;"></p>
                             </div>
                         </div>
-                        <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                            <i class="fas fa-users text-orange-400 mt-0.5"></i>
-                            <div>
+                        <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg min-w-0">
+                            <i class="fas fa-users text-orange-400 mt-0.5 flex-shrink-0"></i>
+                            <div class="min-w-0 flex-1">
                                 <label class="block text-xs font-semibold text-gray-500 uppercase tracking-wide">Peserta</label>
-                                <p id="eventPeserta" class="text-sm text-gray-900 mt-0.5"></p>
+                                <p id="eventPeserta" class="text-sm text-gray-900 mt-0.5 tabular-nums"></p>
                             </div>
                         </div>
                     </div>
                     <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                        <i class="fas fa-concierge-bell text-orange-400 mt-0.5"></i>
-                        <div>
+                        <i class="fas fa-concierge-bell text-orange-400 mt-0.5 flex-shrink-0"></i>
+                        <div class="min-w-0 flex-1">
                             <label class="block text-xs font-semibold text-gray-500 uppercase tracking-wide">Fasilitas</label>
-                            <p id="eventFasilitas" class="text-sm text-gray-900 mt-0.5"></p>
+                            <p id="eventFasilitas" class="text-sm text-gray-900 mt-0.5" style="overflow-wrap:anywhere;"></p>
                         </div>
                     </div>
-                    <div class="grid grid-cols-2 gap-3">
-                        <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                            <i class="fas fa-clock text-orange-400 mt-0.5"></i>
-                            <div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg min-w-0">
+                            <i class="fas fa-clock text-orange-400 mt-0.5 flex-shrink-0"></i>
+                            <div class="min-w-0 flex-1">
                                 <label class="block text-xs font-semibold text-gray-500 uppercase tracking-wide">Waktu</label>
-                                <p id="eventTime" class="text-sm text-gray-900 mt-0.5"></p>
+                                <p id="eventTime" class="text-sm text-gray-900 mt-0.5 tabular-nums"></p>
                             </div>
                         </div>
-                        <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg">
-                            <i class="fas fa-user text-orange-400 mt-0.5"></i>
-                            <div>
+                        <div class="flex items-start gap-3 p-3 bg-gray-50 rounded-lg min-w-0">
+                            <i class="fas fa-user text-orange-400 mt-0.5 flex-shrink-0"></i>
+                            <div class="min-w-0 flex-1">
                                 <label class="block text-xs font-semibold text-gray-500 uppercase tracking-wide">Pemohon</label>
-                                <p id="eventPegawai" class="text-sm text-gray-900 mt-0.5"></p>
+                                <p id="eventPegawai" class="text-sm text-gray-900 mt-0.5" style="overflow-wrap:anywhere;"></p>
                             </div>
                         </div>
                     </div>
                     <div class="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
-                        <i class="fas fa-flag text-orange-400"></i>
-                        <div>
+                        <i class="fas fa-flag text-orange-400 flex-shrink-0"></i>
+                        <div class="min-w-0 flex-1">
                             <label class="block text-xs font-semibold text-gray-500 uppercase tracking-wide">Status</label>
                             <p id="eventStatus" class="mt-0.5"></p>
                         </div>
@@ -479,16 +500,16 @@
                         <p class="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2"><i class="fas fa-history mr-1"></i>Riwayat</p>
                         <div class="space-y-2">
                             <div id="auditStatusRow" class="hidden flex items-start gap-2 text-xs text-gray-500 bg-gray-50 rounded-md p-2">
-                                <i class="fas fa-gavel text-orange-300 mt-0.5"></i>
-                                <span id="auditStatusText"></span>
+                                <i class="fas fa-gavel text-orange-300 mt-0.5 flex-shrink-0"></i>
+                                <span id="auditStatusText" class="min-w-0" style="overflow-wrap:anywhere;"></span>
                             </div>
                             <div id="auditEditRow" class="hidden flex items-start gap-2 text-xs text-gray-500 bg-gray-50 rounded-md p-2">
-                                <i class="fas fa-pen text-orange-300 mt-0.5"></i>
-                                <span id="auditEditText"></span>
+                                <i class="fas fa-pen text-orange-300 mt-0.5 flex-shrink-0"></i>
+                                <span id="auditEditText" class="min-w-0" style="overflow-wrap:anywhere;"></span>
                             </div>
                             <div id="auditCreatedRow" class="hidden flex items-start gap-2 text-xs text-gray-500 bg-gray-50 rounded-md p-2">
-                                <i class="fas fa-plus-circle text-orange-300 mt-0.5"></i>
-                                <span id="auditCreatedText"></span>
+                                <i class="fas fa-plus-circle text-orange-300 mt-0.5 flex-shrink-0"></i>
+                                <span id="auditCreatedText" class="min-w-0" style="overflow-wrap:anywhere;"></span>
                             </div>
                         </div>
                     </div>
@@ -633,14 +654,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
 
                 submitBtn.disabled = true;
-                submitText.textContent = 'Menyimpan...';
-                submitSpinner.classList.remove('hidden');
+                submitText.setAttribute('data-hidden', '');
+                submitText.setAttribute('aria-hidden', 'true');
+                submitSpinner.removeAttribute('data-hidden');
+                submitSpinner.setAttribute('aria-hidden', 'false');
             });
             window.addEventListener('pageshow', function(e) {
                 if (!e.persisted) return;
                 submitBtn.disabled = false;
-                submitText.textContent = 'Simpan';
-                submitSpinner.classList.add('hidden');
+                submitText.removeAttribute('data-hidden');
+                submitText.removeAttribute('aria-hidden');
+                submitSpinner.setAttribute('data-hidden', '');
+                submitSpinner.setAttribute('aria-hidden', 'true');
             });
         }
     }
@@ -657,8 +682,10 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (form) {
                     form.reset();
                     submitBtn.disabled = false;
-                    submitText.textContent = 'Simpan';
-                    submitSpinner.classList.add('hidden');
+                    submitText.removeAttribute('data-hidden');
+                    submitText.removeAttribute('aria-hidden');
+                    submitSpinner.setAttribute('data-hidden', '');
+                    submitSpinner.setAttribute('aria-hidden', 'true');
                 }
             });
         }
@@ -755,16 +782,20 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('eventTime').textContent = moment(event.start).format('DD MMM YYYY HH:mm') + ' - ' + 
                                                              moment(event.end).format('HH:mm');
             document.getElementById('eventPegawai').textContent = props.pegawai || 'Tidak tersedia';
-            document.getElementById('eventPeserta').textContent = props.jumlah_peserta || 'Tidak tersedia';
+            var pesertaVal = Number(props.jumlah_peserta);
+            document.getElementById('eventPeserta').textContent = Number.isFinite(pesertaVal) && pesertaVal > 0
+                ? new Intl.NumberFormat('id-ID').format(pesertaVal)
+                : 'Tidak tersedia';
             document.getElementById('eventFasilitas').textContent = props.fasilitas || 'Tidak tersedia';
-            
+
             var statusElement = document.getElementById('eventStatus');
-            var badgeClass = props.status === 'approved' ? 'badge-approved' : 
+            var statusLabels = { approved: 'Disetujui', pending: 'Menunggu', rejected: 'Ditolak', cancelled: 'Dibatalkan' };
+            var badgeClass = props.status === 'approved' ? 'badge-approved' :
                             (props.status === 'pending' ? 'badge-pending' : 'badge-rejected');
             statusElement.textContent = '';
             var statusBadge = document.createElement('span');
             statusBadge.className = 'badge-status ' + badgeClass;
-            statusBadge.textContent = String(props.status || '').toUpperCase();
+            statusBadge.textContent = statusLabels[props.status] || String(props.status || '—');
             statusElement.appendChild(statusBadge);
             
             // Show admin actions based on status
@@ -933,29 +964,22 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     } catch (e) {}
 
-    // Auto-hide toast
+    // Auto-hide toast (pauses on hover, focus, or hidden tab)
     var toast = document.getElementById('flashToast');
     if (toast) {
-        function dismissToast() {
-            toast.classList.add('toast-hiding');
-            setTimeout(function() { toast.remove(); }, 300);
-        }
-        toast.querySelector('.toast-close').addEventListener('click', dismissToast);
-        setTimeout(dismissToast, 4000);
+        var closeBtn = toast.querySelector('.toast-close');
+        if (closeBtn) closeBtn.addEventListener('click', function() { window.dismissToast(toast); });
+        window.attachToastTimer(toast, 4000);
     }
 
     // Copy host shortlink in event modal
     var hostLinkCopyBtn = document.getElementById('zoomHostLinkCopy');
     if (hostLinkCopyBtn) {
-        var copyLabel = hostLinkCopyBtn.innerHTML;
         hostLinkCopyBtn.addEventListener('click', function() {
             var input = document.getElementById('zoomHostLinkInput');
             if (!input || !input.value) return;
             navigator.clipboard.writeText(input.value).then(function() {
-                hostLinkCopyBtn.innerHTML = '<i class="fas fa-check" aria-hidden="true"></i> Tersalin';
-                setTimeout(function() {
-                    hostLinkCopyBtn.innerHTML = copyLabel;
-                }, 2000);
+                window.flashCopyFeedback && window.flashCopyFeedback(hostLinkCopyBtn, 'Tersalin');
             }, function() {
                 alert('Gagal menyalin link.');
             });
@@ -1018,6 +1042,8 @@ document.addEventListener('DOMContentLoaded', function() {
     if (ruanganSelect && fasilitasContainer) {
         ruanganSelect.addEventListener('change', toggleFasilitas);
         toggleFasilitas();
+        var createForm = document.getElementById('createMeetingForm');
+        if (createForm) createForm.setAttribute('data-reveal-ready', '');
     }
 });
 </script>

@@ -33,7 +33,7 @@
                 <?= esc($meeting['nama_ruangan']) ?>
                 <span style="color:var(--mute);">(<?= esc($meeting['tipe']) ?>)</span>
             </td>
-            <td style="white-space:nowrap;">
+            <td class="tabular-nums" style="white-space:nowrap;">
                 <?= $isToday
                     ? date('H:i', strtotime($meeting['waktu_mulai'])) . ' – ' . date('H:i', strtotime($meeting['waktu_selesai']))
                     : date('d M Y H:i', strtotime($meeting['waktu_mulai'])) . ' – ' . date('H:i', strtotime($meeting['waktu_selesai']))
@@ -176,7 +176,7 @@
         <div class="card-section" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <h3 id="todayTableTitle" style="font-size:1rem;font-weight:700;display:inline-flex;align-items:center;gap:8px;">
                 <i class="fas fa-sun" style="color:var(--warning);"></i> Hari ini
-                <span class="badge-status badge-primary"><?= $pager->getTotal('today') ?></span>
+                <span class="badge-status badge-primary"><?= esc(number_format($pager->getTotal('today'), 0, ',', '.')) ?></span>
             </h3>
         </div>
         <div class="card-divider"></div>
@@ -212,7 +212,7 @@
         <div class="card-section" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <h3 id="upcomingTableTitle" style="font-size:1rem;font-weight:700;display:inline-flex;align-items:center;gap:8px;">
                 <i class="fas fa-calendar-day" style="color:var(--primary);"></i> Mendatang
-                <span class="badge-status badge-primary"><?= $pager->getTotal('upcoming') ?></span>
+                <span class="badge-status badge-primary"><?= esc(number_format($pager->getTotal('upcoming'), 0, ',', '.')) ?></span>
             </h3>
         </div>
         <div class="card-divider"></div>
@@ -302,6 +302,7 @@ document.addEventListener('DOMContentLoaded', function() {
         var url = btn.getAttribute('data-copy') || '';
         if (!url) return;
         navigator.clipboard.writeText(url).then(function() {
+            window.flashCopyFeedback && window.flashCopyFeedback(btn, 'Tersalin');
             window.showToast && window.showToast('Link Zoom disalin.', 'success');
         }, function() {
             window.showToast && window.showToast('Gagal menyalin link.', 'error');
@@ -363,16 +364,12 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
 
-    // Auto-hide toast
+    // Auto-hide toast (pauses on hover, focus, or hidden tab)
     var toast = document.getElementById('flashToast');
     if (toast) {
         var c = toast.querySelector('.toast-close');
-        if (c) c.addEventListener('click', function() {
-            toast.classList.add('toast-hiding'); setTimeout(function(){ toast.remove(); }, 250);
-        });
-        setTimeout(function() {
-            toast.classList.add('toast-hiding'); setTimeout(function(){ toast.remove(); }, 250);
-        }, 4000);
+        if (c) c.addEventListener('click', function() { window.dismissToast(toast); });
+        window.attachToastTimer(toast, 4000);
     }
 });
 </script>
