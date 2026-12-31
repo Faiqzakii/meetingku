@@ -12,7 +12,7 @@
             $emergencyName = $label;
         } elseif ($employee['menara_id'] === null) {
             $unlinked[$id] = $label . ' · ' . $employee['nip'];
-            if (bool_val($employee['is_admin']) && $employee['is_active']) {
+            if (\App\Libraries\AccountAccess::admin($employee) && $employee['is_active']) {
                 $candidates[$id] = $label;
             }
         }
@@ -27,6 +27,17 @@
     .sso-settings .table-modern { min-width: 660px; }
     .sso-settings .table-modern td { max-width: 280px; }
     .sso-settings .sso-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .sso-settings section + section { margin-top: 20px; }
+    .sso-settings :is(#akses, #otomatisasi, #konflik) { scroll-margin-top: 90px; }
+    .sso-settings .sync-options { display: grid; gap: 12px; margin-block: 16px; }
+    .sync-options label { cursor: pointer; }
+    .sync-options input[type=checkbox] { width: 18px; height: 18px; vertical-align: middle; margin-right: 6px; }
+    .sync-options .field { width: min(100%, 440px); }
+    .sso-settings summary { cursor: pointer; font-weight: 600; padding-block: 12px; }
+    .sso-settings .sync-counts { max-width: 560px; padding: 0; list-style: none; }
+    .sync-counts li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding-block: 6px; }
+    .sync-runs { padding-inline-start: 20px; font-size: .875rem; }
+    .sync-runs li { margin-block: 8px; }
 </style>
 <div class="sso-settings">
     <div class="page-header">
@@ -34,7 +45,7 @@
             <h1 class="page-title"><i class="fas fa-key" aria-hidden="true"></i> Pengaturan SSO</h1>
             <p class="page-subtitle">Sinkronisasi terakhir: <?= esc($lastSync ?? 'belum pernah') ?>. Snapshot terakhir: <?= esc($lastSnapshot ?? 'belum pernah') ?>.</p>
         </div>
-        <a class="btn btn-secondary" href="<?= site_url('pegawai') ?>">Kelola pegawai</a>
+        <a class="btn btn-secondary" href="<?= site_url('pegawai') ?>">Manajemen Pengguna</a>
     </div>
     <?php if ($error = session()->getFlashdata('error')): ?>
         <p class="alert alert-danger" role="alert"><?= esc($error) ?></p>
@@ -83,11 +94,92 @@
                 <button type="submit" class="btn btn-secondary" name="action" value="emergency">Tetapkan admin darurat</button>
             </form>
         <?php else: ?>
-            <p class="page-subtitle">Belum ada calon lain. Tambahkan admin lokal di menu Pegawai jika diperlukan.</p>
+            <p class="page-subtitle">Belum ada calon lain. Jika perlu, minta pengelola server membuat admin lokal terpisah.</p>
         <?php endif; ?>
     </section>
 
-    <section class="card">
+    <section class="card card-section" id="otomatisasi">
+        <h2>Otomatisasi akun Menara: <?= $automated ? 'aktif' : 'nonaktif' ?></h2>
+        <p class="page-subtitle">Simulasikan pilihan di bawah sebelum menyimpan. Peran, blokir manual, kontak dan preferensi tetap di MeetingKu.</p>
+        <?php if ($activity['warning']): ?>
+            <p role="alert"><?= esc($activity['warning']) ?></p>
+        <?php endif; ?>
+        <?php if ($activity['requestedAt']): ?>
+            <p role="status">Menunggu penjadwal sejak <?= esc($activity['requestedAt']) ?>.</p>
+        <?php endif; ?>
+        <form class="sync-options" method="get" action="<?= $url ?>#otomatisasi">
+            <label><input type="checkbox" name="auto_create" value="1" <?= $options['auto_create'] ? 'checked' : '' ?>>Buat akun khusus SSO untuk pegawai baru berstatus AKTIF atau CUTI</label>
+            <div class="field">
+                <label class="field-label" for="provision_unit">Cakupan pembuatan akun baru</label>
+                <select class="input" id="provision_unit" name="provision_unit">
+                    <option value="">Pilih cakupan</option>
+                    <?php foreach ($units as $unit): ?>
+                        <option value="<?= esc($unit, 'attr') ?>" <?= $unit === $options['provision_unit'] ? 'selected' : '' ?>>Unit <?= esc($unit) ?></option>
+                    <?php endforeach; ?>
+                    <option value="*" <?= $options['auto_create'] && $options['provision_unit'] === null ? 'selected' : '' ?>>Seluruh direktori, termasuk pegawai tanpa kode unit</option>
+                </select>
+                <span class="field-help">Cakupan hanya membatasi akun baru. Tinjau akses akun lama jika pegawai berganti unit.</span>
+            </div>
+            <label><input type="checkbox" name="sync_identity" value="1" <?= $options['sync_identity'] ? 'checked' : '' ?>>Perbarui nama dan NIP seluruh akun tertaut dari Menara</label>
+            <div><button type="submit" class="btn btn-secondary" name="simulate" value="1">Simulasikan perubahan</button></div>
+        </form>
+        <?php if ($preview !== null): ?>
+            <script>
+            document.querySelector('.sync-options').addEventListener('change', () => {
+                const approval = document.getElementById('approveAutomation');
+                if (approval) approval.hidden = true;
+            });
+            </script>
+        <?php endif; ?>
+        <?php if ($previewError): ?>
+            <p class="alert alert-danger" role="alert"><?= esc($previewError) ?></p>
+        <?php elseif ($preview !== null): ?>
+            <h2>Hasil simulasi</h2>
+            <p>Belum ada perubahan. Pembuatan akun: <?= $options['auto_create'] ? esc($options['provision_unit'] ?? 'seluruh direktori') : 'nonaktif' ?>.
+                Pembaruan identitas: <?= $options['sync_identity'] ? 'aktif' : 'nonaktif' ?>.</p>
+            <ul class="sync-counts">
+                <?php foreach ($preview['counts'] as $label => $count): ?>
+                    <li><span><?= esc($label) ?></span><strong><?= (int) $count ?></strong></li>
+                <?php endforeach; ?>
+            </ul>
+            <?php if ($preview['changes']): ?>
+                <details><summary>Calon akun baru (maksimal 20)</summary><ul>
+                    <?php foreach ($preview['changes'] as $row): ?><li><?= esc($row['nama'] . ' · ' . $row['nip']) ?></li><?php endforeach; ?>
+                </ul></details>
+            <?php endif; ?>
+            <?php if (!$preview['ready']): ?>
+                <p role="alert">Siapkan snapshot dan admin darurat sebelum aktivasi.</p>
+            <?php elseif ($options['auto_create'] || $options['sync_identity']): ?>
+                <form class="sso-form" id="approveAutomation" method="post" action="<?= $url ?>">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="preview" value="<?= esc($preview['token'], 'attr') ?>">
+                    <input type="hidden" name="auto_create" value="<?= (int) $options['auto_create'] ?>">
+                    <input type="hidden" name="sync_identity" value="<?= (int) $options['sync_identity'] ?>">
+                    <input type="hidden" name="provision_unit" value="<?= esc($options['provision_unit'] ?? '*', 'attr') ?>">
+                    <button type="submit" class="btn btn-primary" name="action" value="automation">Terapkan pilihan simulasi</button>
+                </form>
+            <?php endif; ?>
+        <?php endif; ?>
+        <?php if ($automated): ?>
+            <form class="sso-form" method="post" action="<?= $url ?>">
+                <?= csrf_field() ?>
+                <button type="submit" class="btn btn-secondary" name="action" value="automation">Matikan otomatisasi</button>
+            </form>
+        <?php endif; ?>
+        <details>
+            <summary>Riwayat sinkronisasi terakhir</summary>
+            <?php if (!$activity['runs']): ?><p>Belum ada proses yang tercatat.</p><?php endif; ?>
+            <ul class="sync-runs">
+                <?php foreach ($activity['runs'] as $run): ?>
+                    <li><?= esc($run['started_at']) ?> · <?= $run['kind'] === 'snapshot' ? 'Snapshot' : 'Perubahan' ?> ·
+                        <?= esc(['running' => 'Berjalan', 'completed' => 'Selesai', 'failed' => 'Gagal'][$run['status']]) ?>.
+                        <?= esc($run['message'] ?? '') ?></li>
+                <?php endforeach; ?>
+            </ul>
+        </details>
+    </section>
+
+    <section class="card" id="konflik">
         <div class="card-section">
             <h2 id="reviewTitle">Konflik data (<?= count($conflicts) ?>)</h2>
             <p class="page-subtitle"><?= $conflicts ? 'Periksa NIP dan identitas di kedua sistem. Tandai selesai setelah perbaikan. Konflik yang belum diperbaiki dapat muncul kembali.' : 'Tidak ada konflik yang perlu diperiksa.' ?></p>
@@ -119,7 +211,7 @@
 
     <section class="card">
         <div class="card-section">
-            <h2 id="accountTitle">Akses pegawai</h2>
+            <h2 id="akses">Tautan dan akses pegawai</h2>
             <p class="page-subtitle">Periksa NIP sebelum menghubungkan akun. Pegawai yang terhubung harus berstatus AKTIF atau CUTI di Menara, termasuk saat login lokal. Melepas tautan mengakhiri sesi SSO dan menghapus pemeriksaan status Menara untuk login lokal.</p>
             <?php if ($unlinked && $available): ?>
                 <form class="sso-form" method="post" action="<?= $url ?>">
@@ -148,7 +240,7 @@
                 <p class="page-subtitle"><?= $unlinked ? 'Tidak ada pegawai Menara yang tersedia untuk ditautkan.' : 'Semua akun selain admin darurat sudah terhubung.' ?></p>
             <?php endif; ?>
         </div>
-        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="accountTitle">
+        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="akses">
             <table class="table-modern">
                 <thead><tr><th scope="col">MeetingKU</th><th scope="col">Status lokal</th><th scope="col">Menara</th><th scope="col">Tindakan</th></tr></thead>
                 <tbody>
@@ -177,7 +269,7 @@
                                     <?php else: ?>
                                         Akun Anda
                                     <?php endif; ?>
-                                    <?php if ($employee['menara_id'] !== null): ?>
+                                    <?php if ($employee['menara_id'] !== null && !$employee['sso_only'] && \App\Libraries\AccountAccess::eligible($employee)): ?>
                                         <input type="hidden" name="menara_id" value="<?= esc($employee['menara_id'], 'attr') ?>">
                                         <button type="submit" class="btn btn-secondary btn-sm" name="action" value="unlink">Lepas tautan</button>
                                     <?php endif; ?>

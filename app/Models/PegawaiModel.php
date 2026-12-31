@@ -32,6 +32,11 @@ class PegawaiModel extends Model
     protected $createdField = 'created_at';
     protected $updatedField = 'updated_at';
 
+    public function accessPolicy(): AccountAccess
+    {
+        return new AccountAccess($this->db);
+    }
+
     protected $validationRules = [];
     protected $validationRulesCreate = [
         'nama' => 'required|min_length[3]|max_length[100]',
@@ -54,26 +59,100 @@ class PegawaiModel extends Model
         'terima_notif_zoom' => 'if_exist|in_list[0,1]'
     ];
 
+    public const MANUAL_DISABLED = 'Penambahan manual dan impor Excel tidak tersedia saat SSO atau otomatisasi Menara aktif.';
+
+    public function directory(bool $admin, array $settings): array
+    {
+        $conflicts = [];
+        $identities = [];
+        if ($admin) {
+            $rows = $this->db->table('menara_conflicts')->select('pegawai_id, menara_id')->get();
+            while ($conflict = $rows->getUnbufferedRow('array')) {
+                if ($conflict['pegawai_id'] !== null) {
+                    $conflicts[$conflict['pegawai_id']] = true;
+                }
+                if ($conflict['menara_id'] !== null) {
+                    $identities[$conflict['menara_id']] = true;
+                }
+            }
+            $rows->freeResult();
+        }
+
+        $employees = $this->accessPolicy()->employeeQuery()->select('p.nip')->orderBy('p.nama')->get();
+        $list = [];
+        while ($employee = $employees->getUnbufferedRow('array')) {
+            if ($admin) {
+                $employee['effective'] = AccountAccess::canUseApp($employee, $settings);
+                $employee['conflict'] = isset($conflicts[$employee['id']])
+                    || ($employee['menara_id'] !== null && isset($identities[$employee['menara_id']]));
+                $list[] = $employee;
+            } elseif (AccountAccess::assignable($employee, $settings)) {
+                $list[] = [
+                    'nama' => $employee['nama'], 'nip' => $employee['nip'],
+                    'is_admin' => AccountAccess::admin($employee),
+                ];
+            }
+        }
+        $employees->freeResult();
+        return $list;
+    }
+
+    public function manualCreationAllowed(?array $settings = null): bool
+    {
+        $settings ??= (new AccountAccess($this->db))->settings();
+        return !$settings['enabled'] && !$settings['auto_create'] && !$settings['sync_identity'];
+    }
+
     public function insert($data = null, bool $returnID = true)
     {
+        return $this->insertLocal($data, $returnID, false);
+    }
+
+    public function createBootstrapAdmin(array $data): bool
+    {
+        $data['is_admin'] = true;
+        return $this->insertLocal($data, false, true);
+    }
+
+    private function insertLocal($data, bool $returnID, bool $bootstrap)
+    {
         $this->validationRules = $this->validationRulesCreate;
-        try {
-            return parent::insert($data, $returnID);
-        } catch (DatabaseException $e) {
-            $error = $this->db->error();
-            $isConstraintFailure = match ($this->db->DBDriver) {
-                'MySQLi' => in_array((int) ($e->getCode() ?: $error['code']), [1048, 1062, 1265, 1364, 1406, 3819, 4025], true),
-                'SQLite3' => ((int) $error['code'] & 0xff) === 19
-                    || preg_match('/\b(?:UNIQUE|NOT NULL|CHECK|FOREIGN KEY) constraint failed\b/i', $e->getMessage()) === 1,
-                'Postgre' => preg_match('/violates .+ constraint|value too long for type/i', $e->getMessage()) === 1,
-                default => false,
-            };
-            if (!$isConstraintFailure) {
-                throw $e;
+        // A spreadsheet may span a mode change. Commit each row independently under the settings lock.
+        return $this->withLockedSettings(function (array $settings) use ($data, $returnID, $bootstrap) {
+            if ($bootstrap) {
+                if ($this->db->table('menara_pegawai')->where('nip', $data['nip'])->countAllResults() > 0) {
+                    $this->ensureValidation();
+                    $this->validation->reset()->setError('nip', 'Gunakan NIP admin darurat yang tidak terdaftar di Menara.');
+                    return false;
+                }
+            } elseif (!$this->manualCreationAllowed($settings)) {
+                $this->ensureValidation();
+                $this->validation->reset()->setError('mode', self::MANUAL_DISABLED);
+                return false;
             }
 
-            return false;
-        }
+            try {
+                $result = parent::insert($data, $returnID);
+            } catch (DatabaseException $e) {
+                $error = $this->db->error();
+                $isConstraintFailure = match ($this->db->DBDriver) {
+                    'MySQLi' => in_array((int) ($e->getCode() ?: $error['code']), [1048, 1062, 1265, 1364, 1406, 3819, 4025], true),
+                    'SQLite3' => ((int) $error['code'] & 0xff) === 19 || preg_match('/\\b(?:UNIQUE|NOT NULL|CHECK|FOREIGN KEY) constraint failed\\b/i', $e->getMessage()) === 1,
+                    'Postgre' => preg_match('/violates .+ constraint|value too long for type/i', $e->getMessage()) === 1,
+                    default => false,
+                };
+                if (!$isConstraintFailure) {
+                    throw $e;
+                }
+                $result = false;
+            }
+            if ($result === false && !$this->validation->getErrors()) {
+                foreach ($this->doErrors() as $field => $message) {
+                    $this->validation->setError($field, $message);
+                }
+            }
+            return $result;
+        });
     }
 
     public function update($id = null, $data = null): bool
@@ -104,12 +183,25 @@ class PegawaiModel extends Model
         return hash('sha256', serialize($pegawai));
     }
 
+    public function editPermissions(array $pegawai): array
+    {
+        $linked = $pegawai['menara_id'] !== null;
+        $ssoOnly = bool_val($pegawai['sso_only'] ?? false);
+        return [
+            'editIdentity' => !$linked,
+            'editCredentials' => !$ssoOnly,
+            'canPromote' => $pegawai['is_active'] && (!$linked || AccountAccess::eligible($this->accessPolicy()->employee((int) $pegawai['id']))),
+        ];
+    }
+
     public function updateFromRevision(int $id, string $revision, array $data): string
     {
         return $this->withLockedEmployee($id, function (array $pegawai) use ($id, $revision, $data): string {
             if (!hash_equals(self::revision($pegawai), $revision)) {
                 return 'stale';
             }
+            $confirm = ($data['confirm_admin'] ?? null) === '1' && ($data['is_admin'] ?? null) === '1';
+            unset($data['confirm_admin']);
 
             foreach ($data as $field => $value) {
                 if ($field !== 'password' && (
@@ -120,17 +212,37 @@ class PegawaiModel extends Model
                 }
             }
 
-            if ($data === []) {
+            $permissions = $this->editPermissions($pegawai);
+            if (!$permissions['editIdentity'] && (array_key_exists('nama', $data) || array_key_exists('nip', $data))) {
+                return 'identity';
+            }
+            if (!$permissions['editCredentials'] && (array_key_exists('username', $data) || array_key_exists('password', $data))) {
+                return 'credentials';
+            }
+            if (!$permissions['canPromote'] && ($confirm || bool_val($data['is_admin'] ?? false))) {
+                return 'revoked';
+            }
+            $clearHold = $pegawai['admin_suspended'] && ($confirm || ($data['is_admin'] ?? null) === '0');
+            if ($data === [] && !$clearHold) {
                 return 'unchanged';
             }
-
-            return $this->update($id, $data) ? 'updated' : 'invalid';
+            if ($data !== [] && !$this->update($id, $data)) {
+                return 'invalid';
+            }
+            if ($clearHold) {
+                $this->db->table('pegawai')->where('id', $id)->update(['admin_suspended' => 0]);
+            }
+            return 'updated';
         });
     }
 
     public function deleteWithoutActiveBookings(int $id): string
     {
-        return $this->withLockedEmployee($id, function () use ($id): string {
+        return $this->withLockedEmployee($id, function (array $pegawai, array $settings) use ($id): string {
+            if ($pegawai['menara_id'] !== null || bool_val($pegawai['sso_only'] ?? false)
+                || !$this->manualCreationAllowed($settings)) {
+                return 'managed';
+            }
             // Lock existing bookings too: a past or cancelled booking may be rescheduled.
             $bookings = $this->db->table('meeting')->select('status, waktu_selesai')
                 ->where('pegawai_id', $id);
@@ -154,13 +266,7 @@ class PegawaiModel extends Model
 
     private function withLockedEmployee(int $id, Closure $write): string
     {
-        if (!$this->db->transBegin()) {
-            return 'failed';
-        }
-
-        $committed = false;
-        try {
-            $settings = (new AccountAccess($this->db))->settings(true);
+        $result = $this->withLockedSettings(function (array $settings) use ($id, $write): string {
             if ((int) $settings['emergency_pegawai_id'] === $id) {
                 return 'emergency';
             }
@@ -175,13 +281,38 @@ class PegawaiModel extends Model
                 return 'missing';
             }
 
-            $outcome = $write($pegawai);
-            $committed = $this->db->transStatus() && $this->db->transCommit();
+            return $write($pegawai, $settings);
+        });
+        return $result === false ? 'failed' : $result;
+    }
 
-            return $committed ? $outcome : 'failed';
+    private function withLockedSettings(Closure $write): mixed
+    {
+        if ($this->db->transDepth !== 0 || !$this->db->transBegin()) {
+            throw new DatabaseException('Gagal memulai transaksi pegawai.');
+        }
+        $committed = false;
+        try {
+            $access = $this->accessPolicy();
+            $settings = $access->settings(true);
+            if ((!is_cli() || session('logged_in')) && !$access->lockedAdmin($settings, (int) session('pegawai_id'))) {
+                $this->ensureValidation();
+                $this->validation->reset()->setError('access', 'Akses admin sudah berubah. Masuk kembali untuk melanjutkan.');
+                return false;
+            }
+            $result = $write($settings);
+            if ($result === false || !$this->db->transStatus()) {
+                return false;
+            }
+            $committed = $this->db->transCommit();
+            if (!$committed) {
+                throw new DatabaseException('Gagal menyimpan transaksi pegawai.');
+            }
+            return $result;
         } finally {
             if (!$committed) {
                 $this->db->transRollback();
+                $this->db->resetTransStatus();
             }
         }
     }

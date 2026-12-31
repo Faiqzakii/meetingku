@@ -3,6 +3,7 @@
 namespace Tests\Support\Libraries;
 
 use App\Database\Migrations\AddAccountsSso;
+use App\Database\Migrations\AutomateMenara;
 use CodeIgniter\Config\Factories;
 use CodeIgniter\Database\BaseConnection;
 use CodeIgniter\Database\SQLite3\Forge;
@@ -32,6 +33,10 @@ final class PegawaiTestDatabase
             SQL);
         require_once APPPATH . 'Database/Migrations/2026-12-31-000001_AddAccountsSso.php';
         (new AddAccountsSso(new Forge($db)))->up();
+        require_once APPPATH . 'Database/Migrations/2026-12-31-000002_AutomateMenara.php';
+        (new AutomateMenara(new Forge($db)))->up();
+        $db->query('CREATE TABLE wa_message_queue (id INTEGER PRIMARY KEY, meta_pegawai_id INTEGER, '
+            . 'meta_meeting_id INTEGER, meta_kind TEXT, status TEXT, updated_at TEXT)');
 
         return $db;
     }

@@ -9,6 +9,7 @@ use App\Models\WaMessageQueueModel;
 use App\Libraries\ManagedZoom;
 use App\Libraries\MeetingNotice;
 use App\Libraries\ZoomLibrary;
+use App\Libraries\AccountAccess;
 use CodeIgniter\Controller;
 use CodeIgniter\Database\BaseBuilder;
 use DateTimeImmutable;
@@ -21,19 +22,58 @@ class MeetingController extends Controller
     protected $pegawaiModel;
     protected $zoomLibrary;
     private ManagedZoom $managedZoom;
+    private AccountAccess $accountAccess;
 
-    public function __construct()
+    public function __construct(?AccountAccess $accountAccess = null)
     {
         $this->meetingModel = new MeetingModel();
         $this->ruanganModel = new RuanganModel();
         $this->pegawaiModel = new PegawaiModel();
         $this->zoomLibrary  = new ZoomLibrary();
         $this->managedZoom = new ManagedZoom(null, $this->zoomLibrary);
+        $this->accountAccess = $accountAccess ?? new AccountAccess(db_connect());
     }
 
     protected function isAdmin()
     {
         return session()->get('is_admin') === true;
+    }
+
+    private function ownerMayUseApp(int $id, bool $lock = false): bool
+    {
+        $settings = $this->accountAccess->settings($lock);
+        return AccountAccess::canUseApp($this->accountAccess->employee($id, $lock), $settings);
+    }
+
+    private function ownerIsEligible(int $id, bool $lock = false): bool
+    {
+        if ($lock) {
+            $this->accountAccess->settings(true);
+        }
+        return AccountAccess::eligible($this->accountAccess->employee($id, $lock));
+    }
+
+    private function assignableEmployees(): array
+    {
+        $settings = $this->accountAccess->settings();
+        $rows = $this->accountAccess->employeeQuery()->orderBy('p.nama')->get()->getResultArray();
+
+        return array_values(array_filter($rows, static fn (array $employee): bool => AccountAccess::assignable($employee, $settings)));
+    }
+
+    private function appendHandoverHistory(array $meeting, array $from, array $to): string
+    {
+        $history = json_decode($meeting['handover_history'] ?? '[]', true, flags: JSON_THROW_ON_ERROR);
+        $history[] = [
+            'from_id' => (int) $from['id'],
+            'from_name' => (string) ($from['nama'] ?? ''),
+            'to_id' => (int) $to['id'],
+            'to_name' => (string) ($to['nama'] ?? ''),
+            'actor_id' => (int) session()->get('pegawai_id'),
+            'at' => date('Y-m-d H:i:s'),
+        ];
+
+        return json_encode($history, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
     }
 
     private function issueFormToken(string $action): string
@@ -574,7 +614,7 @@ class MeetingController extends Controller
             }
         }
         if ($admin) {
-            foreach (['status_changed_by_name', 'status_changed_at', 'last_edited_by_name', 'last_edited_at', 'created_at'] as $key) {
+            foreach (['status_changed_by_name', 'status_changed_at', 'last_edited_by_name', 'last_edited_at', 'created_by_name', 'created_at'] as $key) {
                 $props[$key] = $meeting[$key] ?? null;
             }
         }
@@ -691,11 +731,15 @@ class MeetingController extends Controller
             return view('meeting/print', $data);
         }
         $data['meetings'] = $this->paginate($builder, 'default');
+        $data['handoverMode'] = $this->request->getGet('handover') === '1';
+        $handover = $this->meetingModel->handoverCandidates(date('Y-m-d H:i:s'), $this->accountAccess->settings());
+        $data['handoverCandidates'] = $data['handoverMode'] ? $this->paginate($handover, 'handover') : [];
+        $data['handoverCount'] = $data['handoverMode'] ? service('pager')->getTotal('handover') : $handover->countAllResults();
         $data['pageTitle'] = 'Semua kegiatan';
         $data['isAdmin'] = true;
         $data['approvedMeeting'] = $this->approvedMeeting();
         $data['events'] = array_map(fn (array $row): array => $this->calendarEvent($row, null, true), $data['meetings']);
-        $data['pager'] = service('pager')->only(['page', 'start_date', 'end_date', 'status', 'q', 'range']);
+        $data['pager'] = service('pager')->only(['page', 'start_date', 'end_date', 'status', 'q', 'range', 'handover', 'page_handover']);
         return view('meeting/all', $data);
     }
 
@@ -748,11 +792,15 @@ class MeetingController extends Controller
             'waktu_selesai' => $waktuSelesai,
             'ruangan_id' => $ruanganId,
             'pegawai_id' => (int) session()->get('pegawai_id'),
+            'created_by' => (int) session()->get('pegawai_id'),
             'status' => 'pending'
         ];
 
         try {
             $result = $this->meetingModel->writeBooking(function () use ($data, $ruanganId): bool {
+                if (!$this->ownerMayUseApp((int) $data['pegawai_id'], true)) {
+                    return false;
+                }
                 $room = $this->ruanganModel->lockBookingRoom($ruanganId);
                 if ($room === null) {
                     return false;
@@ -791,7 +839,8 @@ class MeetingController extends Controller
         }
 
         $currentPegawaiId = (int) session()->get('pegawai_id');
-        if (!$this->isAdmin() && (int) $meeting['pegawai_id'] !== $currentPegawaiId) {
+        if (!$this->isAdmin() && ((int) $meeting['pegawai_id'] !== $currentPegawaiId
+            || !$this->ownerIsEligible($currentPegawaiId))) {
             return redirect()->back()->with('error', 'Anda tidak memiliki akses untuk mengedit meeting ini');
         }
 
@@ -802,6 +851,9 @@ class MeetingController extends Controller
             $data['ruangan'][] = $this->ruanganModel->find($meeting['ruangan_id']);
         }
         $data['isAdmin'] = $this->isAdmin();
+        $data['canHandover'] = $this->isAdmin() && in_array($meeting['status'], ['pending', 'approved'], true)
+            && strtotime($meeting['waktu_selesai']) > time() && !$this->ownerMayUseApp((int) ($meeting['pegawai_id'] ?? 0));
+        $data['handoverEmployees'] = $data['canHandover'] ? $this->assignableEmployees() : [];
         $data['formToken'] = $this->issueFormToken('edit:' . $meeting['id']);
         $data['pageTitle'] = 'Edit meeting';
         return view('meeting/edit', $data);
@@ -819,7 +871,8 @@ class MeetingController extends Controller
         }
 
         $currentPegawaiId = (int) session()->get('pegawai_id');
-        if (!$this->isAdmin() && (int) $meeting['pegawai_id'] !== $currentPegawaiId) {
+        if (!$this->isAdmin() && ((int) $meeting['pegawai_id'] !== $currentPegawaiId
+            || !$this->ownerIsEligible($currentPegawaiId))) {
             return redirect()->back()->with('error', 'Anda tidak memiliki akses untuk mengupdate meeting ini');
         }
 
@@ -853,6 +906,9 @@ class MeetingController extends Controller
                 $sync = false;
                 $shared = false;
                 $current = $this->meetingModel->writeBooking(function () use ($id, $meeting, $data, $ruanganId, &$detach, &$sync, &$shared): array|false {
+                    if (!$this->ownerIsEligible((int) $meeting['pegawai_id'], true)) {
+                        return false;
+                    }
                     $room = $this->ruanganModel->lockBookingRoom($ruanganId, (int) $meeting['ruangan_id']);
                     if ($room === null || ($meeting['status'] === 'approved' && $room['tipe'] !== 'Online'
                         && $this->ruanganModel->hasApprovedOverlap($ruanganId, $data['waktu_mulai'], $data['waktu_selesai'], (int) $id))) {
@@ -915,6 +971,75 @@ class MeetingController extends Controller
         }
     }
 
+    public function transfer($id = null)
+    {
+        if (!session()->get('logged_in') || !$this->isAdmin()) {
+            return redirect()->to('auth/login');
+        }
+        $meeting = $this->meetingModel->find($id);
+        if (!$meeting) {
+            return redirect()->back()->with('error', 'Meeting tidak ditemukan');
+        }
+        if (!in_array($meeting['status'], ['pending', 'approved'], true) || strtotime($meeting['waktu_selesai']) <= time()) {
+            return redirect()->back()->with('error', 'Hanya meeting mendatang yang dapat dialihkan.');
+        }
+        $targetId = filter_var($this->request->getPost('pegawai_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($targetId === false) {
+            return redirect()->back()->with('error', 'Pilih pegawai penerima yang valid.');
+        }
+        if (!$this->matchesBookingVersion($meeting)) {
+            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum mengalihkan.');
+        }
+        try {
+            $result = $this->meetingModel->withZoomLocks((int) $id, [$meeting['zoom_meeting_id'] ?? ''], function () use ($id, $meeting, $targetId): bool {
+                return (bool) $this->meetingModel->writeBooking(function () use ($id, $meeting, $targetId): bool {
+                    $settings = $this->accountAccess->settings(true);
+                    if (!$this->accountAccess->lockedAdmin($settings, (int) session('pegawai_id'))) {
+                        return false;
+                    }
+                    $current = $this->meetingModel->find($id);
+                    if ($current === null || MeetingModel::formVersion($current) !== MeetingModel::formVersion($meeting)
+                        || !in_array($current['status'], ['pending', 'approved'], true)
+                        || strtotime($current['waktu_selesai']) <= time()) {
+                        return false;
+                    }
+                    $from = $this->accountAccess->employee((int) $current['pegawai_id'], true);
+                    $to = $this->accountAccess->employee($targetId, true);
+                    if (AccountAccess::canUseApp($from, $settings) || !AccountAccess::assignable($to, $settings)) {
+                        return false;
+                    }
+                    $from ??= ['id' => 0, 'nama' => 'Tidak diketahui'];
+                    $history = $this->appendHandoverHistory($current, $from, $to);
+                    $changed = $this->meetingModel->update((int) $id, [
+                        'pegawai_id' => $targetId,
+                        'handover_history' => $history,
+                        'start_token' => $current['start_token'] === null ? null : $this->generateStartToken(),
+                        'last_edited_by' => (int) session()->get('pegawai_id'),
+                        'last_edited_at' => date('Y-m-d H:i:s'),
+                    ]);
+                    if (!$changed) {
+                        return false;
+                    }
+                    $queue = new WaMessageQueueModel();
+                    $queue->cancelPendingPersonal([(int) $from['id'], $targetId], (int) $id);
+                    $saved = $this->meetingModel->find($id);
+                    $queue->transferPendingEdits($current, $saved);
+                    $room = $this->ruanganModel->find($saved['ruangan_id']);
+                    $this->refreshGroupNotices($current, $saved, $room ?? []);
+                    $this->sendWhatsAppToPegawai($saved, 'meeting_handover');
+                    return true;
+                });
+            });
+        } catch (\Throwable $e) {
+            log_message('error', 'Meeting handover failed for booking {id}.', ['id' => (int) $id]);
+            $result = false;
+        }
+        if (!$result) {
+            return redirect()->back()->with('error', 'Meeting gagal dialihkan. Muat ulang data dan pilih pegawai aktif.');
+        }
+        return redirect()->to('meeting/all?handover=1')->withCookies()->with('success', 'Penanggung jawab meeting berhasil dialihkan.');
+    }
+
     public function delete($id = null)
     {
         if (!session()->get('logged_in')) {
@@ -927,7 +1052,8 @@ class MeetingController extends Controller
         }
 
         $currentPegawaiId = (int) session()->get('pegawai_id');
-        if (!$this->isAdmin() && (int) $meeting['pegawai_id'] !== $currentPegawaiId) {
+        if (!$this->isAdmin() && ((int) $meeting['pegawai_id'] !== $currentPegawaiId
+            || !$this->ownerIsEligible($currentPegawaiId))) {
             return redirect()->back()->with('error', 'Anda tidak memiliki akses untuk menghapus meeting ini');
         }
         if (!$this->matchesBookingVersion($meeting)) {
@@ -1007,6 +1133,9 @@ class MeetingController extends Controller
                 $updated = $this->meetingModel->writeBooking(function () use ($id, $meeting, $inactive, $detach, $updateData): bool {
                     $room = null;
                     if (!$inactive) {
+                        if (!$this->ownerIsEligible((int) $meeting['pegawai_id'], true)) {
+                            return false;
+                        }
                         $roomId = (int) $meeting['ruangan_id'];
                         $room = $this->ruanganModel->lockBookingRoom($roomId);
                         if ($room === null || strtotime($meeting['waktu_selesai']) <= time()
@@ -1101,6 +1230,9 @@ class MeetingController extends Controller
         if ($meeting['status'] !== 'approved') {
             return redirect()->back()->with('error', 'Meeting harus disetujui terlebih dahulu');
         }
+        if (empty($meeting['pegawai_id']) || !$this->ownerIsEligible((int) $meeting['pegawai_id'])) {
+            return redirect()->back()->with('error', 'Pemilik meeting tidak lagi memenuhi syarat akses. Alihkan meeting terlebih dahulu.');
+        }
 
         if (strtotime($meeting['waktu_selesai']) <= time()) {
             return redirect()->back()->with('error', 'Tidak bisa membuat Zoom — meeting sudah selesai/lewat');
@@ -1182,6 +1314,9 @@ class MeetingController extends Controller
 
         if ($meeting['status'] !== 'approved') {
             return redirect()->back()->with('error', 'Link Zoom manual hanya bisa diinput untuk meeting approved');
+        }
+        if (empty($meeting['pegawai_id']) || !$this->ownerIsEligible((int) $meeting['pegawai_id'])) {
+            return redirect()->back()->with('error', 'Pemilik meeting tidak lagi memenuhi syarat akses. Alihkan meeting terlebih dahulu.');
         }
 
         $ruangan = $this->ruanganModel->find($meeting['ruangan_id']);
@@ -1268,6 +1403,9 @@ class MeetingController extends Controller
         if (!$meeting || empty($meeting['zoom_meeting_id'])) {
             return redirect()->back()->with('error', 'Meeting tidak memiliki Zoom');
         }
+        if (empty($meeting['pegawai_id']) || !$this->ownerIsEligible((int) $meeting['pegawai_id'])) {
+            return redirect()->back()->with('error', 'Pemilik meeting tidak lagi memenuhi syarat akses. Alihkan meeting terlebih dahulu.');
+        }
 
         $currentPegawaiId = (int) session()->get('pegawai_id');
         if (!$this->isAdmin() && (int) $meeting['pegawai_id'] !== $currentPegawaiId) {
@@ -1319,6 +1457,9 @@ class MeetingController extends Controller
 
         if ($meeting['status'] !== 'approved') {
             return $this->renderHostError('Meeting tidak dalam status disetujui.');
+        }
+        if (empty($meeting['pegawai_id']) || !$this->ownerIsEligible((int) $meeting['pegawai_id'])) {
+            return $this->renderHostError('Pemilik meeting tidak lagi memenuhi syarat akses.');
         }
 
         $now = time();
@@ -1389,17 +1530,20 @@ class MeetingController extends Controller
         if (!env('whatsapp.enabled', true) || empty($meeting['pegawai_id'])) {
             return false;
         }
-        $pegawai = $this->pegawaiModel->find($meeting['pegawai_id']);
+        $pegawai = $this->accountAccess->recipient((int) $meeting['pegawai_id']);
         if (empty($pegawai['no_hp'])) {
             return false;
         }
-        $ruangan = $this->ruanganModel->find($meeting['ruangan_id']);
         $namaKegiatan = $meeting['nama_keg'];
-        $tempat = ($ruangan['nama_ruangan'] ?? '') . ' - ' . ($ruangan['tipe'] ?? '');
-        $waktu = $this->formatWaktuRange($meeting['waktu_mulai'], $meeting['waktu_selesai']);
-        if ($type === 'cancelled') {
+        if ($type === 'meeting_handover') {
+            $message = MeetingNotice::handoverMessage($meeting);
+        } elseif ($type === 'cancelled') {
+            $waktu = $this->formatWaktuRange($meeting['waktu_mulai'], $meeting['waktu_selesai']);
             $message = "*[Meetingku]*\n❌ Meeting telah dibatalkan\n\n*Nama Kegiatan*: {$namaKegiatan}\n*Waktu*: {$waktu}\n\nLink Zoom untuk booking ini tidak berlaku.";
         } else {
+            $ruangan = $this->ruanganModel->find($meeting['ruangan_id']);
+            $tempat = ($ruangan['nama_ruangan'] ?? '') . ' - ' . ($ruangan['tipe'] ?? '');
+            $waktu = $this->formatWaktuRange($meeting['waktu_mulai'], $meeting['waktu_selesai']);
             $title = match ($type) {
                 'meeting_approved' => '✅ Meeting Anda disetujui',
                 'zoom_created' => '✅ Link Zoom untuk meeting yang disetujui telah tersedia',

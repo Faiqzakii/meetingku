@@ -6,92 +6,234 @@
 
 <?= $this->section('content') ?>
 <?php
-    $columnCount = $isAdmin ? 4 : 3;
+    $columnCount = $isAdmin ? 5 : 3;
     $createErrors = session()->getFlashdata('errors');
+    $total = number_format(count($pegawai), 0, ',', '.');
+    if ($isAdmin) {
+        $settingsUrl = site_url('admin/sso');
+        $filters = [
+            'all' => 'Semua',
+            'active' => 'Aktif',
+            'inactive' => 'Nonaktif',
+            'conflict' => 'Konflik',
+            'local' => 'Akun lokal',
+        ];
+    }
 ?>
-
 <div class="page-header">
     <div>
-        <h1 class="page-title" id="pegawaiTableTitle">Pegawai</h1>
-        <p class="page-subtitle"><?= $isAdmin ? 'Kelola akun dan hak akses pegawai.' : 'Cari nama, NIP, atau username pegawai.' ?></p>
+        <h1 class="page-title" id="pegawaiTableTitle"><?= esc($pageTitle) ?></h1>
+        <p class="page-subtitle"><?= $isAdmin ? 'Kelola peran dan akses MeetingKu berdasarkan status pegawai di Menara.' : 'Cari pegawai berdasarkan nama atau NIP.' ?></p>
     </div>
     <?php if ($isAdmin): ?>
         <div class="page-actions">
-            <button type="button" class="btn btn-secondary" data-directory-dialog="importModal" aria-haspopup="dialog">
-                <i class="fas fa-file-excel" aria-hidden="true"></i> Impor Excel
-            </button>
-            <button type="button" class="btn btn-primary" data-directory-dialog="addPegawaiModal" aria-haspopup="dialog">
-                <i class="fas fa-plus" aria-hidden="true"></i> Tambah pegawai
-            </button>
+            <a class="btn btn-secondary" href="<?= site_url('meeting/all?handover=1') ?>">Rapat perlu dialihkan</a>
+            <?php if ($manual): ?>
+                <button type="button" class="btn btn-secondary" data-directory-dialog="importModal" aria-haspopup="dialog">
+                    <i class="fas fa-file-excel" aria-hidden="true"></i> Impor Excel
+                </button>
+                <button type="button" class="btn btn-primary" data-directory-dialog="addPegawaiModal" aria-haspopup="dialog">
+                    <i class="fas fa-plus" aria-hidden="true"></i> Tambah pegawai
+                </button>
+            <?php endif; ?>
         </div>
     <?php endif; ?>
 </div>
 
-    <div class="directory-filters">
-        <div class="field">
-            <label class="visually-hidden" for="searchPegawai">Cari pegawai</label>
-            <input type="search" id="searchPegawai" class="input" placeholder="Cari nama, NIP, atau username..." enterkeyhint="search">
-        </div>
-        <span role="status" class="field-help tabular-nums">
-            <span id="rowCount" style="display:inline-block;min-width:3ch;text-align:right;"><?= esc(number_format(count($pegawai), 0, ',', '.')) ?></span> dari <?= esc(number_format(count($pegawai), 0, ',', '.')) ?> pegawai
-        </span>
-    </div>
-<div class="card directory-list">
-        <table class="table-modern" id="pegawaiTable" aria-labelledby="pegawaiTableTitle">
-            <thead>
-                <tr>
-                    <th scope="col">Nama lengkap</th>
-                    <th scope="col">NIP</th>
-                    <th scope="col">Peran</th>
-                    <?php if ($isAdmin): ?><th scope="col">Aksi</th><?php endif; ?>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if (empty($pegawai)): ?>
-                    <tr>
-                        <td colspan="<?= $columnCount ?>">
-                            <div class="empty-state">
-                                <div class="empty-state-icon"><i class="fas fa-user-plus" aria-hidden="true"></i></div>
-                                <p class="empty-state-title">Belum ada data pegawai</p>
-                                <?php if ($isAdmin): ?><p class="empty-state-desc">Tambahkan pegawai pertama atau impor dari Excel.</p><?php endif; ?>
-                            </div>
-                        </td>
-                    </tr>
-                <?php else: ?>
-                    <?php foreach ($pegawai as $p): ?>
-                        <tr data-search="<?= esc(mb_strtolower(($p['nama'] ?? '') . ' ' . ($p['nip'] ?? '') . ' ' . ($p['username'] ?? '')), 'attr') ?>">
-                            <th scope="row"><?= esc($p['nama']) ?></th>
-                            <td class="tabular-nums"><?= esc($p['nip']) ?></td>
-                            <td><?= bool_val($p['is_admin'] ?? false) ? 'Admin' : 'User' ?></td>
-                            <?php if ($isAdmin && $emergencyId === (int) $p['id']): ?>
-                                <td><a href="<?= site_url('admin/sso') ?>">Admin darurat</a></td>
-                            <?php elseif ($isAdmin): ?>
-                                <td>
-                                    <div class="row-actions">
-                                        <a href="<?= base_url('pegawai/edit/' . $p['id']) ?>" class="btn btn-ghost" aria-label="Edit <?= esc($p['nama'], 'attr') ?>">Edit</a>
-                                        <button type="button" class="btn btn-ghost" data-directory-dialog="deletePegawai" aria-haspopup="dialog"
-                                                data-action="<?= base_url('pegawai/delete/' . $p['id']) ?>" data-remove="<?= esc($p['nama'], 'attr') ?>"
-                                                aria-label="Hapus <?= esc($p['nama'], 'attr') ?>">Hapus</button>
-                                    </div>
-                                </td>
-                            <?php endif; ?>
-                        </tr>
-                    <?php endforeach; ?>
-                    <tr id="pegawaiNoMatches" hidden>
-                        <td colspan="<?= $columnCount ?>">
-                            <div class="empty-state">
-                                <div class="empty-state-icon"><i class="fas fa-search" aria-hidden="true"></i></div>
-                                <p class="empty-state-title">Tidak ada pegawai yang cocok</p>
-                                <p class="empty-state-desc">Coba kata kunci lain atau kosongkan pencarian.</p>
-                            </div>
-                        </td>
-                    </tr>
+<?php if ($isAdmin): ?>
+    <section class="card directory-sync" aria-labelledby="syncTitle">
+        <div class="card-section">
+            <div>
+                <h2 id="syncTitle">Sinkronisasi Menara</h2>
+                <p>Terakhir berhasil: <strong><?= esc($sync['lastSync'] ?? 'belum pernah') ?></strong></p>
+                <?php if ($sync['requestedAt']): ?>
+                    <p role="status">Menunggu penjadwal sejak <?= esc($sync['requestedAt']) ?>.</p>
                 <?php endif; ?>
-            </tbody>
-        </table>
+                <?php if ($sync['warning']): ?>
+                    <p class="directory-warning" role="alert"><?= esc($sync['warning']) ?></p>
+                <?php endif; ?>
+            </div>
+            <form method="post" action="<?= $settingsUrl ?>">
+                <?= csrf_field() ?>
+                <input type="hidden" name="return_to" value="pegawai">
+                <button type="submit" class="btn btn-secondary" name="action" value="request_sync" <?= $sync['requestedAt'] ? 'disabled' : '' ?>>
+                    Minta sinkronisasi
+                </button>
+            </form>
+        </div>
+        <div class="directory-sync-links">
+            <a href="<?= $settingsUrl ?>#konflik">Konflik identitas</a>
+            <a href="<?= $settingsUrl ?>#otomatisasi">Simulasi dan riwayat</a>
+            <a href="<?= $settingsUrl ?>#akses">Tautan akun</a>
+        </div>
+    </section>
+<?php endif; ?>
+
+<div class="directory-filters employee-filters" role="search" aria-label="Cari pegawai">
+    <div class="field">
+        <label class="field-label" for="searchPegawai"><?= $isAdmin ? 'Nama, NIP, atau username' : 'Nama atau NIP' ?></label>
+        <input type="search" id="searchPegawai" class="input" placeholder="Cari pegawai" enterkeyhint="search" aria-controls="pegawaiTable">
+    </div>
+    <?php if ($isAdmin): ?>
+        <div class="chip-row" role="group" aria-label="Filter akses dan sumber akun">
+            <?php foreach ($filters as $key => $label): ?>
+                <button type="button" class="chip<?= $key === 'all' ? ' is-active' : '' ?>" data-directory-filter="<?= $key ?>"
+                        aria-pressed="<?= $key === 'all' ? 'true' : 'false' ?>" aria-controls="pegawaiTable">
+                    <?= esc($label) ?>
+                </button>
+            <?php endforeach; ?>
+        </div>
+    <?php endif; ?>
+    <span role="status" class="field-help tabular-nums">
+        <span id="rowCount"><?= esc($total) ?></span> dari <?= esc($total) ?> pegawai
+    </span>
 </div>
 
-<?php if ($isAdmin): ?>
+<div class="card directory-list">
+    <table class="table-modern" id="pegawaiTable" aria-labelledby="pegawaiTableTitle">
+        <thead>
+            <tr>
+                <th scope="col"><?= $isAdmin ? 'Pengguna' : 'Nama lengkap' ?></th>
+                <?php if ($isAdmin): ?>
+                    <th scope="col">Sumber dan status</th>
+                    <th scope="col">Akses MeetingKu</th>
+                <?php else: ?>
+                    <th scope="col">NIP</th>
+                <?php endif; ?>
+                <th scope="col">Peran MeetingKu</th>
+                <?php if ($isAdmin): ?><th scope="col">Aksi</th><?php endif; ?>
+            </tr>
+        </thead>
+        <tbody>
+            <?php if (empty($pegawai)): ?>
+                <tr>
+                    <td colspan="<?= $columnCount ?>">
+                        <div class="empty-state">
+                            <p class="empty-state-title">Belum ada pegawai yang dapat ditampilkan</p>
+                            <?php if ($manual): ?>
+                                <p class="empty-state-desc">Tambahkan pegawai pertama atau impor dari Excel.</p>
+                            <?php elseif ($isAdmin): ?>
+                                <p class="empty-state-desc">Periksa riwayat sinkronisasi dan konflik identitas di Pengaturan SSO.</p>
+                            <?php endif; ?>
+                        </div>
+                    </td>
+                </tr>
+            <?php else: ?>
+                <?php foreach ($pegawai as $p): ?>
+                    <?php
+                        $search = $p['nama'] . ' ' . $p['nip'];
+                        $role = bool_val($p['is_admin']) ? 'Admin' : 'Pegawai';
+                        if ($isAdmin) {
+                            $id = (int) $p['id'];
+                            $emergency = $id === $emergencyId;
+                            $linked = $p['menara_id'] !== null;
+                            $blocked = !bool_val($p['is_active']);
+                            $active = $p['effective'];
+                            $ssoOnly = bool_val($p['sso_only']);
+                            $search .= ' ' . $p['username'];
+                            $tags = $active ? 'active' : 'inactive';
+                            if (!$linked) {
+                                $tags .= ' local';
+                            }
+                            if ($p['conflict']) {
+                                $tags .= ' conflict';
+                            }
+                            $status = match (true) {
+                                !$linked => null,
+                                $p['matched_id'] !== $p['menara_id'] => 'Tidak ditemukan',
+                                bool_val($p['deleted']) => 'Terhapus',
+                                default => $p['status'] ?: 'Status tidak diketahui',
+                            };
+                        }
+                    ?>
+                    <tr data-search="<?= esc(mb_strtolower($search), 'attr') ?>"<?= $isAdmin ? ' data-status="' . $tags . '"' : '' ?>>
+                        <th scope="row">
+                            <?= esc($p['nama']) ?>
+                            <?php if ($isAdmin): ?>
+                                <span class="account-detail">NIP <?= esc($p['nip']) ?></span>
+                                <span class="account-detail"><?= esc($p['username']) ?></span>
+                            <?php endif; ?>
+                        </th>
+                        <?php if ($isAdmin): ?>
+                            <td>
+                                <?php if ($linked): ?>
+                                    Menara
+                                    <span class="account-detail"><?= esc($status) ?></span>
+                                <?php else: ?>
+                                    Lokal
+                                <?php endif; ?>
+                                <?php if ($p['conflict']): ?>
+                                    <a class="directory-inline-link" href="<?= $settingsUrl ?>#konflik">Konflik identitas</a>
+                                <?php endif; ?>
+                            </td>
+                            <td>
+                                <span class="badge-status <?= $active ? 'badge-approved' : 'badge-rejected' ?>">
+                                    <?= $active ? 'Aktif' : 'Nonaktif' ?>
+                                </span>
+                                <?php if ($blocked): ?>
+                                    <span class="account-detail">Diblokir manual</span>
+                                <?php endif; ?>
+                                <?php if ($emergency): ?>
+                                    <span class="account-detail">Login darurat</span>
+                                <?php elseif (!$linked && $ssoEnabled): ?>
+                                    <span class="account-detail">Belum tertaut saat SSO aktif</span>
+                                <?php elseif ($ssoOnly && !$ssoEnabled): ?>
+                                    <span class="account-detail">Khusus SSO, tetapi SSO nonaktif</span>
+                                <?php elseif (!$active && !$blocked && $linked): ?>
+                                    <span class="account-detail">Status Menara tidak mengizinkan akses</span>
+                                <?php endif; ?>
+                            </td>
+                        <?php else: ?>
+                            <td class="tabular-nums"><?= esc($p['nip']) ?></td>
+                        <?php endif; ?>
+                        <td>
+                            <?= $role ?>
+                            <?php if ($isAdmin && bool_val($p['admin_suspended'])): ?>
+                                <span class="account-detail">Hak admin ditangguhkan. Perlu konfirmasi ulang.</span>
+                            <?php endif; ?>
+                        </td>
+                        <?php if ($isAdmin): ?>
+                            <td>
+                                <div class="row-actions">
+                                    <?php if ($emergency): ?>
+                                        <a class="btn btn-ghost" href="<?= $settingsUrl ?>#akses">Admin darurat</a>
+                                    <?php else: ?>
+                                        <a class="btn btn-ghost" href="<?= base_url('pegawai/edit/' . $id) ?>" aria-label="Edit <?= esc($p['nama'], 'attr') ?>">Edit</a>
+                                        <?php if ($id !== $actorId): ?>
+                                            <?php $action = $blocked ? 'Buka blokir' : 'Blokir'; ?>
+                                            <form method="post" action="<?= $settingsUrl ?>">
+                                                <?= csrf_field() ?>
+                                                <input type="hidden" name="pegawai_id" value="<?= $id ?>">
+                                                <input type="hidden" name="return_to" value="pegawai">
+                                                <button type="submit" name="action" class="btn btn-ghost" value="<?= $blocked ? 'activate' : 'deactivate' ?>"
+                                                        aria-label="<?= $action ?> <?= esc($p['nama'], 'attr') ?>"><?= $action ?></button>
+                                            </form>
+                                        <?php endif; ?>
+                                        <?php if ($manual && !$linked && !$ssoOnly): ?>
+                                            <button type="button" class="btn btn-ghost" data-directory-dialog="deletePegawai" aria-haspopup="dialog"
+                                                    data-action="<?= base_url('pegawai/delete/' . $id) ?>" data-remove="<?= esc($p['nama'], 'attr') ?>"
+                                                    aria-label="Hapus <?= esc($p['nama'], 'attr') ?>">Hapus</button>
+                                        <?php endif; ?>
+                                    <?php endif; ?>
+                                </div>
+                            </td>
+                        <?php endif; ?>
+                    </tr>
+                <?php endforeach; ?>
+                <tr id="pegawaiNoMatches" hidden>
+                    <td colspan="<?= $columnCount ?>">
+                        <div class="empty-state">
+                            <p class="empty-state-title">Tidak ada pegawai yang cocok</p>
+                            <p class="empty-state-desc"><?= $isAdmin ? 'Ubah filter atau kosongkan pencarian.' : 'Coba nama atau NIP lain.' ?></p>
+                        </div>
+                    </td>
+                </tr>
+            <?php endif; ?>
+        </tbody>
+    </table>
+</div>
+
+<?php if ($manual): ?>
 <dialog class="directory-dialog" id="addPegawaiModal" aria-labelledby="addPegawaiTitle" <?= $createErrors ? 'data-reopen' : '' ?>>
     <div class="modal-header">
         <h2 class="modal-title" id="addPegawaiTitle">Tambah pegawai</h2>
@@ -127,9 +269,9 @@
                            minlength="3" maxlength="25" autocapitalize="none" autocorrect="off">
                 </div>
                 <div class="field">
-                    <label class="field-label" for="add_role">Peran</label>
+                    <label class="field-label" for="add_role">Peran MeetingKu</label>
                     <select class="input" id="add_role" name="is_admin" required>
-                        <option value="0">User</option>
+                        <option value="0">Pegawai</option>
                         <option value="1">Admin</option>
                     </select>
                 </div>
@@ -233,24 +375,37 @@ document.addEventListener('DOMContentLoaded', function() {
         togglePassword.querySelector('i').className = show ? 'fas fa-eye-slash' : 'fas fa-eye';
     });
 
-    var search = document.getElementById('searchPegawai');
-    var rows = document.querySelectorAll('#pegawaiTable tbody tr[data-search]');
-    var noMatches = document.getElementById('pegawaiNoMatches');
-    var rowCount = document.getElementById('rowCount');
-    if (search && noMatches) {
-        search.addEventListener('input', function() {
-            var q = (search.value || '').trim().toLowerCase();
-            var visible = 0;
-            rows.forEach(function(tr) {
-                var key = tr.getAttribute('data-search') || '';
-                var match = !q || key.indexOf(q) !== -1;
-                tr.hidden = !match;
-                if (match) visible++;
-            });
-            if (rowCount) rowCount.textContent = new Intl.NumberFormat('id-ID').format(visible);
-            noMatches.hidden = visible !== 0;
+    const search = document.getElementById('searchPegawai');
+    const rows = document.querySelectorAll('#pegawaiTable tbody tr[data-search]');
+    const noMatches = document.getElementById('pegawaiNoMatches');
+    const count = document.getElementById('rowCount');
+    const buttons = document.querySelectorAll('[data-directory-filter]');
+    const numbers = new Intl.NumberFormat('id-ID');
+    let active = 'all';
+
+    function filter() {
+        const query = search.value.trim().toLowerCase();
+        let visible = 0;
+        rows.forEach(row => {
+            const matches = row.dataset.search.includes(query)
+                && (active === 'all' || row.dataset.status.split(' ').includes(active));
+            row.hidden = !matches;
+            if (matches) visible++;
         });
+        count.textContent = numbers.format(visible);
+        if (noMatches) noMatches.hidden = visible !== 0;
     }
+
+    search.addEventListener('input', filter);
+    buttons.forEach(button => button.addEventListener('click', () => {
+        active = button.dataset.directoryFilter;
+        buttons.forEach(other => {
+            other.classList.toggle('is-active', other === button);
+            other.setAttribute('aria-pressed', String(other === button));
+        });
+        filter();
+    }));
+    if (search.value) filter();
 
     var toast = document.getElementById('flashToast');
     if (toast) {

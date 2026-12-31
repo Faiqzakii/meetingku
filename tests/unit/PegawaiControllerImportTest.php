@@ -75,6 +75,8 @@ final class PegawaiControllerImportTest extends CIUnitTestCase
 
         $this->mockSession();
         $db = PegawaiTestDatabase::create();
+        $db->query("INSERT INTO pegawai (id,nama,nip,username,password,is_admin) VALUES (1,'Admin','000000000000000001','admin','hash',1)");
+        session()->set(['pegawai_id' => 1, 'access_version' => 0, 'password_fingerprint' => hash('sha256', 'hash')]);
         $db->query(<<<'SQL'
             CREATE TRIGGER reject_import_row BEFORE INSERT ON pegawai
             WHEN NEW.username = 'check-rejected'
@@ -96,6 +98,7 @@ final class PegawaiControllerImportTest extends CIUnitTestCase
 
         $employees = $db->table('pegawai')->select('username, is_admin')->orderBy('id')->get()->getResultArray();
         $this->assertSame([
+            ['username' => 'admin', 'is_admin' => 1],
             ['username' => 'baru-admin', 'is_admin' => 1],
             ['username' => 'baru-pegawai', 'is_admin' => 0],
         ], $employees);

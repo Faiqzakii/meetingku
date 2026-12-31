@@ -2,7 +2,6 @@
 
 namespace App\Commands;
 
-use App\Libraries\MenaraClient;
 use App\Libraries\MenaraDirectory;
 use CodeIgniter\CLI\BaseCommand;
 use CodeIgniter\CLI\CLI;
@@ -23,7 +22,6 @@ class MenaraScheduler extends BaseCommand
             $db = null;
             $delay = 60;
             try {
-                $client = MenaraClient::configured();
                 $db = Database::connect(null, false);
                 $directory = new MenaraDirectory($db);
                 $task = self::due($directory->state(), new DateTimeImmutable(), $retrySnapshot);
@@ -32,7 +30,7 @@ class MenaraScheduler extends BaseCommand
                         // A failed daily snapshot must not starve incremental revocations.
                         $retrySnapshot = new DateTimeImmutable('+30 minutes');
                     }
-                    $directory->sync($client, $task === 'snapshot');
+                    $directory->sync(snapshot: $task === 'snapshot', scheduled: $task === 'snapshot');
                     CLI::write("Menara {$task} selesai.");
                     if ($task === 'snapshot') {
                         $retrySnapshot = null;
@@ -56,7 +54,7 @@ class MenaraScheduler extends BaseCommand
             && ($bootstrap || ($now >= $cutoff && $state['last_snapshot_at'] < $cutoff->format('Y-m-d H:i:s')))) {
             return 'snapshot';
         }
-        if (!$bootstrap && ($state['last_sync_at'] === null
+        if (!$bootstrap && ($state['requested_at'] !== null || $state['last_sync_at'] === null
             || $state['last_sync_at'] <= $now->modify('-10 minutes')->format('Y-m-d H:i:s'))) {
             return 'changes';
         }

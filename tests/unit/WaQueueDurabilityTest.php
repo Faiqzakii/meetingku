@@ -75,13 +75,17 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $this->provenance->up();
         $this->queueDb->query('CREATE TABLE test_ruangan (id INTEGER PRIMARY KEY, nama_ruangan TEXT, tipe TEXT)');
         $this->queueDb->query("INSERT INTO test_ruangan VALUES (1, 'Ruang Rapat', 'Offline')");
-        $this->queueDb->query('CREATE TABLE test_pegawai (id INTEGER PRIMARY KEY, nama TEXT, no_hp TEXT)');
-        $this->queueDb->query("INSERT INTO test_pegawai VALUES (1, 'Ayu', '+62 812-3456')");
+        $this->queueDb->query('CREATE TABLE test_pegawai (id INTEGER PRIMARY KEY, nama TEXT, no_hp TEXT, username TEXT, '
+            . 'is_admin INTEGER, is_active INTEGER, menara_id TEXT, sso_only INTEGER, admin_suspended INTEGER DEFAULT 0)');
+        $this->queueDb->query("INSERT INTO test_pegawai VALUES (1, 'Ayu', '+62 812-3456', 'ayu', 0, 1, NULL, 0, 0)");
+        $this->queueDb->query('CREATE TABLE test_menara_pegawai (menara_id TEXT PRIMARY KEY, nama TEXT, nip TEXT, status TEXT, deleted INTEGER DEFAULT 0, unit_code TEXT)');
+        $this->queueDb->query('CREATE TABLE test_sso_settings (id INTEGER PRIMARY KEY, enabled INTEGER, emergency_pegawai_id INTEGER, auto_create INTEGER DEFAULT 0, sync_identity INTEGER DEFAULT 0, provision_unit TEXT)');
+        $this->queueDb->query('INSERT INTO test_sso_settings (id, enabled, emergency_pegawai_id) VALUES (1, 0, NULL)');
         $this->queueDb->query(<<<'SQL'
             CREATE TABLE test_meeting (
                 id INTEGER PRIMARY KEY, nama_keg TEXT, ruangan_id INTEGER, pegawai_id INTEGER,
                 waktu_mulai TIMESTAMP, waktu_selesai TIMESTAMP, status VARCHAR(20), jumlah_peserta INTEGER,
-                fasilitas TEXT, zoom_join_url TEXT, start_token TEXT, updated_at TIMESTAMP
+                fasilitas TEXT, zoom_join_url TEXT, start_token TEXT, created_by INTEGER, handover_history TEXT, updated_at TIMESTAMP
             )
             SQL);
     }
@@ -489,6 +493,61 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         foreach ([$legacy, $untyped, $untypedGroup] as $held) {
             $this->assertSame('needs_review', $this->queue->find($held)['status']);
         }
+        $this->assertSame('sent', $this->queue->find($valid)['status']);
+    }
+
+    public function testHandoverNoticeCannotReachAFormerEmployeeEvenWithAnUnchangedPhone(): void
+    {
+        $this->migration->up();
+        $id = $this->agendaMeeting('Alih tugas', date('Y-m-d', strtotime('tomorrow')));
+        $this->queueDb->table('meeting')->where('id', $id)->update(['pegawai_id' => 1]);
+        $this->queueDb->table('pegawai')->where('id', 1)->update(['menara_id' => 'old']);
+        $this->queueDb->table('menara_pegawai')->insert(['menara_id' => 'old', 'status' => 'PINDAH']);
+        $message = $this->insert(['meta_kind' => 'meeting_handover', 'meta_meeting_id' => $id, 'meta_pegawai_id' => 1,
+            'to_number' => '628123456', 'meta_revision' => MeetingNotice::revision((new MeetingModel($this->queueDb))->find($id), 'meeting_handover')]);
+        $http = $this->createMock(CURLRequest::class);
+        $http->expects($this->never())->method('request');
+        Services::injectMock('curlrequest', $http);
+        $this->processBatch(1);
+        $this->assertSame('cancelled', $this->queue->find($message)['status']);
+    }
+
+    public function testHandoverSurvivesBookingEditsButNotAnEarlierAssignmentToTheSameEmployee(): void
+    {
+        $this->migration->up();
+        $date = date('Y-m-d', strtotime('tomorrow'));
+        $id = $this->agendaMeeting('Nama lama', $date);
+        $meetings = new MeetingModel($this->queueDb);
+        $this->peerDb->table('meeting')->where('id', $id)->update([
+            'pegawai_id' => 1, 'handover_history' => '[{"to_id":1}]',
+        ]);
+        $scope = ['meta_kind' => 'meeting_handover', 'meta_meeting_id' => $id, 'meta_pegawai_id' => 1,
+            'to_number' => '628123456', 'message' => 'Nama lama https://example.test/expired'];
+        $old = $this->insert(['meta_revision' => MeetingNotice::revision($meetings->find($id), 'meeting_handover')] + $scope);
+        $this->peerDb->table('meeting')->where('id', $id)->update([
+            'handover_history' => '[{"to_id":1},{"to_id":2},{"to_id":1}]',
+        ]);
+        $revision = MeetingNotice::revision($meetings->find($id), 'meeting_handover');
+        $wrongNumber = $this->insert(['meta_revision' => $revision, 'to_number' => '628123457'] + $scope);
+        $valid = $this->insert(['meta_revision' => $revision] + $scope);
+        $this->peerDb->table('meeting')->where('id', $id)->update([
+            'nama_keg' => 'Nama baru', 'waktu_selesai' => $date . ' 11:00:00', 'ruangan_id' => 2,
+            'zoom_join_url' => 'https://example.test/current', 'start_token' => 'new-token',
+        ]);
+        $http = $this->createMock(CURLRequest::class);
+        $http->expects($this->once())->method('request')->willReturnCallback(function ($method, $url, $options): Response {
+            $message = $options['json']['message'];
+            $this->assertSame('628123456@s.whatsapp.net', $options['json']['phone']);
+            $this->assertStringContainsString('Nama baru', $message);
+            $this->assertStringContainsString('penanggung jawab', $message);
+            $this->assertStringNotContainsString('https://', $message);
+            $this->assertStringNotContainsString('11:00', $message);
+            return $this->response(200, ['code' => 'SUCCESS', 'results' => ['message_id' => 'new-owner']]);
+        });
+        Services::injectMock('curlrequest', $http);
+        $this->processBatch(3);
+        $this->assertSame('cancelled', $this->queue->find($old)['status']);
+        $this->assertSame('cancelled', $this->queue->find($wrongNumber)['status']);
         $this->assertSame('sent', $this->queue->find($valid)['status']);
     }
 

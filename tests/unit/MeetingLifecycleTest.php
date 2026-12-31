@@ -31,15 +31,20 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->db = Database::connect('tests');
         $this->db->query('CREATE TABLE ruangan (id INTEGER PRIMARY KEY, nama_ruangan TEXT, tipe TEXT, is_active INTEGER)');
         $this->db->query("INSERT INTO ruangan VALUES (1, 'Aula', 'Hybrid', 1), (2, 'Ruang Arsip', 'Offline', 0)");
-        $this->db->query('CREATE TABLE pegawai (id INTEGER PRIMARY KEY, nama TEXT, no_hp TEXT)');
-        $this->db->query("INSERT INTO pegawai VALUES (1, 'Pemohon Uji', NULL)");
+        $this->db->query('CREATE TABLE pegawai (id INTEGER PRIMARY KEY, nama TEXT, no_hp TEXT, username TEXT, is_admin INTEGER, '
+            . 'is_active INTEGER, menara_id TEXT, sso_only INTEGER DEFAULT 0, admin_suspended INTEGER DEFAULT 0, '
+            . 'access_version INTEGER DEFAULT 0, password TEXT)');
+        $this->db->query("INSERT INTO pegawai VALUES (1, 'Pemohon Uji', NULL, 'pemohon', 1, 1, NULL, 0, 0, 0, 'hash')");
+        $this->db->query('CREATE TABLE menara_pegawai (menara_id TEXT PRIMARY KEY, nama TEXT, nip TEXT, status TEXT, deleted INTEGER DEFAULT 0, unit_code TEXT)');
+        $this->db->query('CREATE TABLE sso_settings (id INTEGER PRIMARY KEY, enabled INTEGER, emergency_pegawai_id INTEGER, auto_create INTEGER DEFAULT 0, sync_identity INTEGER DEFAULT 0, provision_unit TEXT)');
+        $this->db->query('INSERT INTO sso_settings (id, enabled, emergency_pegawai_id) VALUES (1, 0, 1)');
         $this->db->query(<<<'SQL'
             CREATE TABLE meeting (
                 id INTEGER PRIMARY KEY, nama_keg TEXT, ruangan_id INTEGER, pegawai_id INTEGER, jumlah_peserta INTEGER,
                 fasilitas TEXT, waktu_mulai TEXT, waktu_selesai TEXT, status TEXT, zoom_meeting_id TEXT,
                 zoom_source_meeting_id INTEGER, zoom_join_url TEXT, zoom_start_url TEXT, start_token TEXT,
                 status_changed_by INTEGER, status_changed_at TEXT, last_edited_by INTEGER, last_edited_at TEXT,
-                created_at TEXT, updated_at TEXT
+                created_by INTEGER, handover_history TEXT, created_at TEXT, updated_at TEXT
             )
             SQL);
         $this->db->query(<<<'SQL'
@@ -240,6 +245,91 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->assertCount(2, $this->bookings->getDailyAgenda('2025-12-09'));
     }
 
+    public function testHandoverRejectsStaleOrActiveOwnersAndPreservesCreatorAndGroupNotice(): void
+    {
+        $this->db->query("INSERT INTO pegawai (id,nama,username,is_active,no_hp) VALUES "
+            . "(2,'Pemilik','pemilik',1,'62800000222'),(3,'Penerima','penerima',1,'62800000333')");
+        $id = $this->booking(new DateTimeImmutable('+2 days noon'), 1, 'approved');
+        $this->db->table('meeting')->where('id', $id)->update([
+            'pegawai_id' => 2, 'created_by' => 2, 'start_token' => 'old-token', 'zoom_meeting_id' => '9',
+            'zoom_join_url' => 'https://zoom.example.test/j/9',
+        ]);
+        $original = $this->bookings->find($id);
+        $payload = ['pegawai_id' => 3, 'booking_version' => MeetingModel::formVersion($original)];
+        $this->action('transfer', $id, $payload);
+        $this->assertSame(2, $this->bookings->find($id)['pegawai_id']);
+        $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 0]);
+        $this->action('transfer', $id, ['booking_version' => 'old'] + $payload);
+        $this->action('transfer', $id, ['pegawai_id' => 1] + $payload);
+        $this->assertSame($original, $this->bookings->find($id));
+        foreach (['new_meeting', 'meeting_approved'] as $kind) {
+            $this->queue->insert(['to_number' => '62800000222', 'meta_meeting_id' => $id, 'meta_kind' => $kind,
+                'meta_pegawai_id' => 2, 'status' => 'pending', 'message' => 'Lama', 'attempts' => 0]);
+        }
+        $this->action('transfer', $id, $payload);
+        $current = $this->bookings->find($id);
+        $this->assertSame(3, $current['pegawai_id']);
+        $this->assertSame(2, $current['created_by']);
+        $this->assertSame('Pemilik', $this->bookings->getMeetingDetails($id)['created_by_name']);
+        $this->assertNotSame('old-token', $current['start_token']);
+        $this->assertSame('9', $current['zoom_meeting_id']);
+        $this->assertSame(1, json_decode($current['handover_history'], true)[0]['actor_id']);
+        $this->assertSame('cancelled', $this->queue->where('meta_kind', 'meeting_approved')->first()['status']);
+        $this->assertSame('pending', $this->queue->where('meta_kind', 'new_meeting')->first()['status']);
+        $notice = $this->queue->where('meta_kind', 'meeting_handover')->first();
+        $this->assertSame(3, $notice['meta_pegawai_id']);
+        $this->assertSame(MeetingNotice::revision($current, 'meeting_handover'), $notice['meta_revision']);
+        $this->assertStringNotContainsString('https://', $notice['message']);
+        $this->assertStringNotContainsString('Waktu', $notice['message']);
+    }
+
+    public function testHandoverRotatesManualHostTokenAndPreservesOnlyCurrentGroupEdits(): void
+    {
+        $this->db->query("INSERT INTO pegawai (id,nama,username,is_active) VALUES (2,'Lama','lama',0),(3,'Baru','baru',1)");
+        $id = $this->booking(new DateTimeImmutable('+2 days noon'), 1, 'approved');
+        $this->db->table('meeting')->where('id', $id)->update([
+            'pegawai_id' => 2, 'start_token' => 'manual-token', 'zoom_join_url' => 'https://zoom.example.test/my/room',
+        ]);
+        $before = $this->bookings->find($id);
+        $pending = [
+            'meta_kind' => 'edit_meeting', 'meta_meeting_id' => $id, 'to_number' => MeetingNotice::groupId(),
+            'message' => 'Ruang berganti', 'status' => 'pending', 'attempts' => 2, 'scheduled_at' => '2030-01-01 01:30:00',
+            'meta_revision' => MeetingNotice::revision($before, 'edit_meeting'),
+        ];
+        $valid = $this->queue->insert($pending);
+        $stale = $this->queue->insert(['meta_revision' => 'obsolete'] + $pending);
+        $claimed = $this->queue->insert(['status' => 'processing'] + $pending);
+        $other = $this->queue->insert(['meta_meeting_id' => $id + 1] + $pending);
+        $payload = ['pegawai_id' => 3, 'booking_version' => MeetingModel::formVersion($before)];
+        $this->db->table('pegawai')->where('id', 1)->update(['admin_suspended' => 1]);
+        $this->action('transfer', $id, $payload);
+        $this->assertSame($before, $this->bookings->find($id));
+        $this->db->table('pegawai')->where('id', 1)->update(['admin_suspended' => 0]);
+        $this->action('transfer', $id, $payload);
+        $after = $this->bookings->find($id);
+        $this->assertSame(3, $after['pegawai_id']);
+        $this->assertNotEmpty($after['start_token']);
+        $this->assertNotSame('manual-token', $after['start_token']);
+        $this->assertNull($after['zoom_meeting_id']);
+        $this->assertSame('obsolete', $this->queue->find($stale)['meta_revision']);
+        foreach ([$claimed, $other] as $untouched) {
+            $this->assertSame($pending['meta_revision'], $this->queue->find($untouched)['meta_revision']);
+        }
+        $edit = $this->queue->find($valid);
+        $this->assertSame(MeetingNotice::revision($after, 'edit_meeting'), $edit['meta_revision']);
+        foreach (['status', 'message', 'attempts', 'scheduled_at'] as $field) {
+            $this->assertSame($pending[$field], $edit[$field]);
+        }
+
+        $offline = $this->booking(new DateTimeImmutable('+3 days noon'));
+        $this->db->table('meeting')->where('id', $offline)->update(['pegawai_id' => 2]);
+        $this->action('transfer', $offline, [
+            'pegawai_id' => 3, 'booking_version' => MeetingModel::formVersion($this->bookings->find($offline)),
+        ]);
+        $this->assertSame(3, $this->bookings->find($offline)['pegawai_id']);
+        $this->assertNull($this->bookings->find($offline)['start_token']);
+    }
+
     private function booking(DateTimeImmutable $start, int $room = 1, string $status = 'pending'): int
     {
         return (int) $this->bookings->insert([
@@ -262,6 +352,7 @@ final class MeetingLifecycleTest extends CIUnitTestCase
     {
         session()->set([
             'logged_in' => true, 'is_admin' => true, 'pegawai_id' => 1,
+            'access_version' => 0, 'password_fingerprint' => hash('sha256', 'hash'),
             'meeting_form_tokens' => ['edit-token' => 'edit:' . $id],
         ]);
         $controller = new MeetingController();

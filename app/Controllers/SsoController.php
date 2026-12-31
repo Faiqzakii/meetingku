@@ -11,18 +11,20 @@ final class SsoController extends BaseController
 {
     public function index(): string
     {
-        return view('auth/settings', (new SsoSettings(db_connect()))->overview());
+        $this->response->setHeader('Cache-Control', 'private, no-store');
+        return view('auth/settings', (new SsoSettings(db_connect()))->overview($this->request->getGet()));
     }
 
     public function update(): RedirectResponse
     {
         $settings = new SsoSettings(db_connect());
-        $redirect = redirect()->to('admin/sso')->withCookies();
+        $returnTo = $this->request->getPost('return_to') === 'pegawai' ? 'pegawai' : 'admin/sso';
+        $redirect = redirect()->to($returnTo)->withCookies();
         try {
             $message = $settings->change($this->request->getPost(), (int) $this->session->get('pegawai_id'));
         } catch (DomainException $e) {
             return $redirect->with('error', $e->getMessage());
-        } catch (DatabaseException) {
+        } catch (DatabaseException|\RuntimeException) {
             return $redirect->with('error', 'Pengaturan SSO tidak tersimpan. Muat ulang halaman dan coba lagi.');
         }
 

@@ -2,6 +2,7 @@
 
 namespace App\Libraries;
 
+use App\Models\WaMessageQueueModel;
 use CodeIgniter\Database\BaseBuilder;
 use CodeIgniter\Database\BaseConnection;
 use CodeIgniter\Database\Exceptions\DatabaseException;
@@ -29,8 +30,70 @@ final readonly class AccountAccess
     public function employeeQuery(): BaseBuilder
     {
         return $this->db->table('pegawai p')
-            ->select('p.id, p.nama, p.username, p.is_admin, p.is_active, p.menara_id, m.menara_id AS matched_id, m.status, m.deleted')
+            ->select('p.id, p.nama, p.username, p.is_admin, p.is_active, p.menara_id, p.sso_only, p.admin_suspended, '
+                . 'm.menara_id AS matched_id, m.status, m.deleted')
             ->join('menara_pegawai m', 'm.menara_id = p.menara_id', 'left');
+    }
+
+    public function employee(int $id, bool $lock = false): ?array
+    {
+        return $this->employeeRow($this->employeeQuery()->where('p.id', $id), $lock);
+    }
+
+    private function employeeRow(BaseBuilder $builder, bool $lock): ?array
+    {
+        $query = $builder->getCompiledSelect();
+        if ($lock && $this->db->DBDriver !== 'SQLite3') {
+            // PostgreSQL cannot lock the nullable side of the directory LEFT JOIN.
+            $query .= $this->db->DBDriver === 'Postgre' ? ' FOR UPDATE OF p' : ' FOR UPDATE';
+        }
+
+        return $this->db->query($query)->getRowArray();
+    }
+
+    public static function canUseApp(?array $employee, array $settings): bool
+    {
+        if (!self::eligible($employee)) {
+            return false;
+        }
+        return $settings['enabled']
+            ? $employee['menara_id'] !== null || self::isEmergency($employee, $settings)
+            : !$employee['sso_only'];
+    }
+
+    public static function assignable(?array $employee, array $settings): bool
+    {
+        return $employee !== null && self::canUseApp($employee, $settings)
+            && !self::isEmergency($employee, $settings);
+    }
+
+    public function recipient(int $id): ?array
+    {
+        $employee = $this->employeeQuery()->select('p.no_hp')->where('p.id', $id)->get()->getRowArray();
+
+        return self::eligible($employee) ? $employee : null;
+    }
+
+    public function revoke(array $ids): void
+    {
+        // A session cannot revive if the employee returns before their next request.
+        foreach (array_chunk($ids, 500) as $chunk) {
+            if (!$this->db->table('pegawai')->whereIn('id', $chunk)->set('access_version', 'access_version + 1', false)->update()) {
+                throw new DatabaseException('Pencabutan akses tidak tersimpan.');
+            }
+            (new WaMessageQueueModel($this->db))->cancelPendingPersonal($chunk);
+        }
+    }
+
+    public static function directoryActive(?array $record): bool
+    {
+        return $record !== null && in_array($record['deleted'], [0, '0'], true)
+            && in_array($record['status'], ['AKTIF', 'CUTI'], true);
+    }
+
+    public static function admin(array $employee): bool
+    {
+        return bool_val($employee['is_admin']) && !$employee['admin_suspended'];
     }
 
     public static function eligible(?array $employee): bool
@@ -40,24 +103,23 @@ final readonly class AccountAccess
         }
 
         // MySQL collation may fold case; Menara identifiers are opaque and case-sensitive.
-        return $employee['menara_id'] === null || (
-            $employee['matched_id'] === $employee['menara_id']
-            && in_array($employee['deleted'], [0, '0'], true)
-            && in_array($employee['status'], ['AKTIF', 'CUTI'], true)
-        );
+        return $employee['menara_id'] === null ? !$employee['sso_only']
+            : $employee['matched_id'] === $employee['menara_id'] && self::directoryActive($employee);
     }
 
     public static function isEmergency(array $employee, array $settings): bool
     {
         return (int) $settings['emergency_pegawai_id'] === (int) $employee['id']
-            && bool_val($employee['is_admin']) && $employee['menara_id'] === null
+            && self::admin($employee) && !$employee['sso_only'] && $employee['menara_id'] === null
             && (int) $employee['is_active'] === 1;
     }
 
     public function localLogin(string $username, #[\SensitiveParameter] string $password): bool
     {
-        $employee = $this->employeeQuery()->select('p.password')->where('p.username', $username)->get()->getRowArray();
-        if (!self::eligible($employee) || !password_verify($password, $employee['password'])) {
+        $employee = $this->employeeQuery()->select('p.password, p.access_version')
+            ->where('p.username', $username)->get()->getRowArray();
+        if (!self::eligible($employee) || bool_val($employee['sso_only'] ?? false)
+            || !password_verify($password, $employee['password'])) {
             return false;
         }
         $settings = $this->settings();
@@ -81,7 +143,8 @@ final readonly class AccountAccess
 
     public function ssoLogin(#[\SensitiveParameter] array $verified): bool
     {
-        $employee = $this->employeeQuery()->where('p.menara_id', $verified['sso_menara_id'])->get()->getRowArray();
+        $employee = $this->employeeQuery()->select('p.access_version')
+            ->where('p.menara_id', $verified['sso_menara_id'])->get()->getRowArray();
         if (!self::eligible($employee) || $employee['menara_id'] !== $verified['sso_menara_id']
             || !$this->settings()['enabled']) {
             return false;
@@ -93,25 +156,44 @@ final readonly class AccountAccess
 
     public function refresh(): void
     {
-        $session = session();
-        $method = $session->get('auth_method') ?? 'local';
-        $query = $this->employeeQuery()->where('p.id', (int) $session->get('pegawai_id'));
-        if ($method !== 'sso') {
-            $query->select('p.password');
-        }
-        $employee = $query->get()->getRowArray();
-        if (!self::eligible($employee) || !$this->sessionMatches($employee, $method)) {
+        $employee = $this->sessionEmployee();
+        if ($employee === null) {
             self::clear();
             return;
         }
 
-        $session->set(self::profile($employee));
+        session()->set(self::profile($employee));
     }
 
-    private function sessionMatches(array $employee, string $method): bool
+    /** Call after taking the settings lock so a concurrent revocation cannot race the write. */
+    public function lockedAdmin(array $settings, int $actor): bool
+    {
+        if (!session('logged_in') || $actor !== (int) session('pegawai_id')) {
+            return false;
+        }
+        $employee = $this->sessionEmployee($settings);
+        return $employee !== null && self::admin($employee);
+    }
+
+    private function sessionEmployee(?array $lockedSettings = null): ?array
     {
         $session = session();
-        $settings = $this->settings();
+        $method = $session->get('auth_method') ?? 'local';
+        $query = $this->employeeQuery()->select('p.access_version')->where('p.id', (int) $session->get('pegawai_id'));
+        if ($method !== 'sso') {
+            $query->select('p.password');
+        }
+        $employee = $this->employeeRow($query, $lockedSettings !== null);
+        if (!self::eligible($employee) || (int) $employee['access_version'] !== (int) $session->get('access_version')
+            || !$this->sessionMatches($employee, $method, $lockedSettings ?? $this->settings())) {
+            return null;
+        }
+        return $employee;
+    }
+
+    private function sessionMatches(array $employee, string $method, array $settings): bool
+    {
+        $session = session();
         if ($method === 'sso') {
             $deadline = $session->get('sso_expires_at');
             return $settings['enabled'] && is_int($deadline) && $deadline > time()
@@ -125,7 +207,7 @@ final readonly class AccountAccess
 
         return match ($method) {
             'emergency' => self::isEmergency($employee, $settings),
-            'local' => !$settings['enabled'],
+            'local' => !bool_val($settings['enabled']) && !bool_val($employee['sso_only'] ?? false),
             default => false,
         };
     }
@@ -141,7 +223,8 @@ final readonly class AccountAccess
         return [
             'nama' => $employee['nama'],
             'username' => $employee['username'],
-            'is_admin' => bool_val($employee['is_admin']),
+            'is_admin' => self::admin($employee),
+            'access_version' => (int) $employee['access_version'],
         ];
     }
 
@@ -149,7 +232,7 @@ final readonly class AccountAccess
     {
         $session = session();
         $session->remove([
-            'logged_in', 'pegawai_id', 'nama', 'username', 'is_admin', 'password_fingerprint', 'auth_method',
+            'logged_in', 'pegawai_id', 'nama', 'username', 'is_admin', 'password_fingerprint', 'auth_method', 'access_version',
             'sso_menara_id', 'sso_id_token', 'sso_expires_at', 'sso_transaction', 'sso_issuer', 'redirect_url',
         ]);
         $session->regenerate(true);

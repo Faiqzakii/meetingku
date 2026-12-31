@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Libraries\MeetingNotice;
 use CodeIgniter\Database\BaseBuilder;
 use CodeIgniter\Model;
 use RuntimeException;
@@ -89,6 +90,35 @@ class WaMessageQueueModel extends Model
             $this->db->table($this->table)->where('meta_meeting_id', $meetingId)->where('status', 'pending'),
             ['status' => 'cancelled'],
         );
+    }
+
+    /** Cancel only unsent personal notices; group history and claimed rows remain untouched. */
+    public function cancelPendingPersonal(array $employeeIds, ?int $meetingId = null): void
+    {
+        $employeeIds = array_values(array_filter(array_map('intval', $employeeIds), static fn (int $id): bool => $id > 0));
+        if ($employeeIds === []) {
+            return;
+        }
+
+        $builder = $this->db->table($this->table)
+            ->where('status', 'pending')
+            ->whereIn('meta_pegawai_id', $employeeIds)
+            ->whereIn('meta_kind', [
+                'meeting_approved', 'meeting_handover', 'cancelled', 'zoom_created', 'zoom_manual_created',
+                'zoom_manual_updated', 'zoom_updated',
+            ]);
+        if ($meetingId !== null) {
+            $builder->where('meta_meeting_id', $meetingId);
+        }
+        $this->updateQueue($builder, ['status' => 'cancelled']);
+    }
+
+    public function transferPendingEdits(array $before, array $after): void
+    {
+        $pending = $this->db->table($this->table)
+            ->where(['meta_meeting_id' => $before['id'], 'meta_kind' => 'edit_meeting', 'status' => 'pending'])
+            ->whereIn('meta_revision', [MeetingNotice::revision($before, 'edit_meeting'), ...MeetingNotice::legacyEditRevisions($before)]);
+        $this->updateQueue($pending, ['meta_revision' => MeetingNotice::revision($after, 'edit_meeting')]);
     }
 
     public function refreshPendingNewNotice(int $id, string $message, string $when): bool

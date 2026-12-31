@@ -903,7 +903,7 @@
     $current = rtrim(current_url(), '/');
     $navigation = ['/' => 'Kalender', 'upcoming' => 'Meeting'];
     if ($isAdmin) {
-        $navigation += ['meeting/all' => 'Semua kegiatan', 'pegawai' => 'Pegawai', 'ruangan' => 'Ruangan', 'whatsapp' => 'WhatsApp'];
+        $navigation += ['meeting/all' => 'Semua kegiatan', 'pegawai' => 'Manajemen Pengguna', 'ruangan' => 'Ruangan', 'whatsapp' => 'WhatsApp'];
     }
     $is = static fn (string $path): bool => match ($path) {
         '/' => in_array($current, [rtrim(base_url(), '/'), base_url('meeting/calendar')], true),
@@ -950,7 +950,7 @@
                         </a>
                         <?php if ($isAdmin): ?>
                             <a href="<?= base_url('pegawai') ?>" role="menuitem">
-                                <i class="fas fa-users-cog" aria-hidden="true"></i> Kelola pegawai
+                                <i class="fas fa-users-cog" aria-hidden="true"></i> Manajemen Pengguna
                             </a>
                             <a href="<?= base_url('whatsapp') ?>" role="menuitem">
                                 <i class="fab fa-whatsapp" aria-hidden="true"></i> WhatsApp Gateway

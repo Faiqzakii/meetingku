@@ -2,7 +2,6 @@
 
 namespace App\Commands;
 
-use App\Libraries\MenaraClient;
 use App\Libraries\MenaraDirectory;
 use CodeIgniter\CLI\BaseCommand;
 use CodeIgniter\CLI\CLI;
@@ -20,9 +19,8 @@ class MenaraSync extends BaseCommand
     public function run(array $params): int
     {
         try {
-            $client = MenaraClient::configured();
             $directory = new MenaraDirectory(Database::connect());
-            $directory->sync($client, array_key_exists('snapshot', $params));
+            $directory->sync(snapshot: array_key_exists('snapshot', $params));
         } catch (Throwable) {
             CLI::error('Sinkronisasi gagal. Periksa konfigurasi, izin pegawai:read, migrasi, dan layanan Menara.');
             return EXIT_ERROR;

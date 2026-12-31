@@ -65,6 +65,15 @@ body:has(.meeting-dialog[open]) { overflow: hidden; }
 .meeting-edit { max-width: 780px; margin: auto; }
 .meeting-edit .meeting-actions { --pad: 28px; }
 .meeting-edit details { margin: 0 28px 20px; }
+.handover-panel { margin: 0 28px 20px; padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas-soft); }
+.handover-panel h2 { margin: 0 0 6px; font-size: 1rem; }
+.handover-panel p { margin: 0 0 12px; color: var(--body); font-size: .875rem; }
+.handover-panel form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.handover-panel .field { flex: 1 1 240px; min-width: 0; }
+.handover-panel .input { text-overflow: ellipsis; }
+.handover-panel { overflow-wrap: anywhere; scroll-margin-top: 88px; }
+.handover-panel .btn { min-height: 46px; }
+.meeting-edit details { margin: 0 28px 20px; }
 .meeting-edit summary { cursor: pointer; }
 .meeting-edit ul { overflow-wrap: anywhere; }
 .schedule-group { margin-top: 36px; }

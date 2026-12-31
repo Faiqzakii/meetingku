@@ -98,6 +98,64 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->assertNull(session()->get('logged_in'));
     }
 
+    public function testAdminChangesBetweenAuthenticationAndWriteBlockSettingsAndEmployeeUpdates(): void
+    {
+        $settings = new App\Libraries\SsoSettings($this->db);
+        $model = new PegawaiModel($this->db);
+        $original = $model->find(2);
+        $actor = $model->find(1);
+        session()->set($this->admin + ['access_version' => 0]);
+        foreach ([['is_admin' => 0], ['admin_suspended' => 1], ['access_version' => 1], ['is_active' => 0]] as $change) {
+            $this->db->table('pegawai')->where('id', 1)->update($change + array_intersect_key($actor, array_flip([
+                'is_admin', 'admin_suspended', 'access_version', 'is_active',
+            ])));
+            try {
+                $settings->change(['action' => 'deactivate', 'pegawai_id' => 2], 1);
+                $this->fail('A stale administrator session changed the account.');
+            } catch (DomainException $e) {
+                $this->assertStringContainsString('admin', $e->getMessage());
+            }
+            $model->updateFromRevision(2, PegawaiModel::revision($original), ['is_admin' => '1']);
+            $this->assertSame($original, $model->find(2));
+        }
+    }
+
+    public function testManagedModeRejectsManualCreateAndDeleteUntilReleased(): void
+    {
+        $candidate = ['nama' => 'Pegawai Baru', 'nip' => '198501012010011004', 'username' => 'baru', 'password' => 'test-only'];
+        $this->db->table('sso_settings')->update(['sync_identity' => 1]);
+        $this->postForm('pegawai/create', $candidate, $this->admin)->assertSessionHas('error');
+        $this->postForm('pegawai/delete/2', [], $this->admin)->assertSessionHas('error');
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+        $this->assertSame(1, $this->db->table('pegawai')->where('id', 2)->countAllResults());
+        $this->db->table('sso_settings')->update(['sync_identity' => 0]);
+        $this->postForm('pegawai/create', $candidate, $this->admin)->assertSessionHas('success');
+        $this->assertSame(1, $this->db->table('pegawai')->where('username', 'baru')->countAllResults());
+    }
+
+    public function testRollbackRequiresExplicitReleaseOfSuspendedAdminGrant(): void
+    {
+        $this->db->table('pegawai')->where('id', 3)->update(['admin_suspended' => 1, 'is_active' => 0]);
+        $migration = new App\Database\Migrations\AutomateMenara(new CodeIgniter\Database\SQLite3\Forge($this->db));
+        try {
+            $migration->down();
+            $this->fail('Rollback would silently restore admin access.');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('admin', $e->getMessage());
+        }
+        $this->assertTrue($this->db->tableExists('menara_sync_runs'));
+        $employee = $this->db->table('pegawai')->where('id', 3)->get()->getRowArray();
+        $this->postForm('pegawai/update/3', [
+            'revision' => PegawaiModel::revision($employee), 'is_admin' => '1', 'confirm_admin' => '1',
+        ], $this->admin)->assertSessionHas('errors');
+        $this->postForm('pegawai/update/3', [
+            'revision' => PegawaiModel::revision($employee), 'is_admin' => '0',
+        ], $this->admin)->assertSessionHas('success');
+        $this->assertSame(0, $this->db->table('pegawai')->where('id', 3)->get()->getRowArray()['admin_suspended']);
+        $migration->down();
+        $this->assertSame(0, $this->db->table('pegawai')->where('id', 3)->get()->getRowArray()['is_admin']);
+    }
+
     public function testDesignationBlocksCredentialResetDemotionDeletionLinkingAndDeactivation(): void
     {
         $this->designate();
@@ -110,6 +168,83 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->manage('link', ['pegawai_id' => '1', 'menara_id' => 'm-2'])->assertSessionHas('error');
         $this->manage('deactivate', ['pegawai_id' => '1'])->assertSessionHas('error');
         $this->assertSame($employee, $this->db->table('pegawai')->where('id', 1)->get()->getRowArray());
+    }
+
+    public function testAutomationSettingsAndSyncRequestAreAdminControlled(): void
+    {
+        $this->designate();
+        $options = ['auto_create' => '1', 'sync_identity' => '1', 'provision_unit' => 'UNIT-A'];
+        $this->manage('automation', $options)->assertSessionHas('error');
+        $directory = new App\Libraries\MenaraDirectory($this->db);
+        $directory->sync(fn () => ['hasMore' => false, 'snapshotCursor' => 'test', 'data' => [
+            ['id' => 'm-2', 'nip' => '198501012010011002', 'status' => 'AKTIF'],
+            ['id' => 'new', 'nip' => '198501012010011004', 'namaLengkap' => 'Pegawai Baru',
+                'status' => 'AKTIF', 'unitKerja' => ['code' => 'UNIT-A']],
+        ]]);
+        $page = $this->withSession($this->admin)->get('admin/sso?simulate=1&' . http_build_query($options));
+        $page->assertStatus(200);
+        $this->assertSame(1, preg_match('/name="preview" value="([a-f0-9]{64})"/', $page->response()->getBody(), $token));
+        $this->assertSame(0, $this->db->table('sso_settings')->get()->getRowArray()['auto_create']);
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+        $this->manage('automation', $options + ['preview' => $token[1]])->assertSessionHas('success');
+        $settings = $this->db->table('sso_settings')->where('id', 1)->get()->getRowArray();
+        $this->assertSame(1, (int) $settings['auto_create']);
+        $this->assertSame(1, (int) $settings['sync_identity']);
+        $this->assertSame('UNIT-A', $settings['provision_unit']);
+        $this->manage('request_sync')->assertSessionHas('success');
+        $this->assertNotNull($this->db->table('menara_sync')->where('id', 1)->get()->getRowArray()['requested_at']);
+        $directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'test', 'data' => []]);
+        $this->assertSame(1, $this->db->table('pegawai')->where('menara_id', 'new')->countAllResults());
+        $this->manage('automation', $options + ['preview' => $token[1]])->assertSessionHas('error');
+        $this->manage('automation', [
+            'auto_create' => '0', 'sync_identity' => '0', 'provision_unit' => '',
+        ])->assertSessionHas('success');
+        $settings = $this->db->table('sso_settings')->where('id', 1)->get()->getRowArray();
+        $this->assertSame(0, (int) $settings['auto_create']);
+        $this->assertSame(0, (int) $settings['sync_identity']);
+        $this->assertNull($settings['provision_unit']);
+    }
+
+    public function testGeneratedAccountRequiresSsoAndAdminRestorationRequiresLocalApproval(): void
+    {
+        $this->designate();
+        $this->db->table('pegawai')->where('id', 2)->update([
+            'menara_id' => 'm-2', 'sso_only' => 1, 'is_admin' => 1, 'admin_suspended' => 1,
+        ]);
+        $this->passwordLogin('staf')->assertSessionHas('error');
+        $this->manage('unlink', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('error');
+        $this->db->table('sso_settings')->update(['enabled' => 1]);
+        $access = new App\Libraries\AccountAccess($this->db);
+        $this->assertTrue($access->ssoLogin(['sso_menara_id' => 'm-2', 'sso_expires_at' => time() + 600]));
+        $this->assertFalse(session()->get('is_admin'));
+        $user = session()->get();
+        $admin = ['auth_method' => 'emergency'] + $this->admin;
+        $account = $this->db->table('pegawai')->where('id', 2)->get()->getRowArray();
+        $revision = PegawaiModel::revision($account);
+        foreach ([['nama' => 'Ditimpa'], ['nip' => '000000000000000000'], ['password' => 'baru']] as $data) {
+            $this->postForm('pegawai/update/2', ['revision' => $revision] + $data, $admin)->assertSessionHas('errors');
+        }
+        $this->postForm('pegawai/delete/2', [], $admin)->assertSessionHas('error');
+        $this->assertSame($account, $this->db->table('pegawai')->where('id', 2)->get()->getRowArray());
+        $this->postForm('pegawai/update/2', [
+            'revision' => $revision, 'is_admin' => '1', 'confirm_admin' => '1', 'no_hp' => '081234567890',
+        ], $admin)->assertSessionHas('success');
+        $restored = $this->db->table('pegawai')->where('id', 2)->get()->getRowArray();
+        $this->assertSame(0, $restored['admin_suspended']);
+        $this->assertSame('081234567890', $restored['no_hp']);
+        $this->withSession($user)->get('admin/sso')->assertStatus(200);
+        $this->postForm('admin/sso', ['action' => 'deactivate', 'pegawai_id' => 2], $admin);
+        $this->postForm('admin/sso', ['action' => 'activate', 'pegawai_id' => 2], $admin);
+        $this->withSession($user)->get('admin/sso')->assertRedirectTo(base_url('auth/login'));
+    }
+
+    public function testRevokedLinkedAccountCannotBeUnlinkedToRestoreLocalAccess(): void
+    {
+        $this->designate();
+        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('success');
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['status' => 'PENSIUN']);
+        $this->manage('unlink', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('error');
+        $this->assertSame('m-2', $this->db->table('pegawai')->where('id', 2)->get()->getRowArray()['menara_id']);
     }
 
     public function testAdminCanReviewConflictLinkOnceAndRevokeLocalAccessEvenWhenSsoIsOff(): void

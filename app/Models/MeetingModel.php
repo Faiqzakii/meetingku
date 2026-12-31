@@ -21,6 +21,8 @@ class MeetingModel extends Model
         'fasilitas',
         'ruangan_id',
         'pegawai_id',
+        'created_by',
+        'handover_history',
         'waktu_mulai',
         'waktu_selesai',
         'status',
@@ -121,7 +123,8 @@ class MeetingModel extends Model
             ->join('pegawai', 'pegawai.id = meeting.pegawai_id', 'left')
             ->join('pegawai as status_pegawai', 'status_pegawai.id = meeting.status_changed_by', 'left')
             ->join('pegawai as edit_pegawai', 'edit_pegawai.id = meeting.last_edited_by', 'left')
-            ->select('meeting.*, ruangan.nama_ruangan, ruangan.tipe, pegawai.nama as nama_pegawai, pegawai.id as pegawai_id, status_pegawai.nama as status_changed_by_name, edit_pegawai.nama as last_edited_by_name')
+            ->join('pegawai as creator_pegawai', 'creator_pegawai.id = meeting.created_by', 'left')
+            ->select('meeting.*, ruangan.nama_ruangan, ruangan.tipe, pegawai.nama as nama_pegawai, pegawai.id as pegawai_id, creator_pegawai.nama as created_by_name, status_pegawai.nama as status_changed_by_name, edit_pegawai.nama as last_edited_by_name')
             ->get()
             ->getRowArray();
     }
@@ -159,8 +162,9 @@ class MeetingModel extends Model
         if ($admin) {
             $builder->join('pegawai as status_pegawai', 'status_pegawai.id = meeting.status_changed_by', 'left')
                 ->join('pegawai as edit_pegawai', 'edit_pegawai.id = meeting.last_edited_by', 'left')
-                ->select('status_pegawai.nama as status_changed_by_name, edit_pegawai.nama as last_edited_by_name, '
-                    . 'meeting.status_changed_at, meeting.last_edited_at, meeting.created_at');
+                ->join('pegawai as creator_pegawai', 'creator_pegawai.id = meeting.created_by', 'left')
+                ->select('status_pegawai.nama as status_changed_by_name, edit_pegawai.nama as last_edited_by_name, creator_pegawai.nama as created_by_name, '
+                    . 'meeting.status_changed_at, meeting.last_edited_at, meeting.created_at, meeting.created_by');
         }
 
         return $builder->get()->getResultArray();
@@ -184,6 +188,25 @@ class MeetingModel extends Model
         }
 
         return $builder;
+    }
+
+    public function handoverCandidates(string $now, array $settings): BaseBuilder
+    {
+        $query = $this->withRoom()
+            ->select('meeting.id, meeting.nama_keg, meeting.waktu_mulai, p.nama AS nama_pegawai')
+            ->join('pegawai p', 'p.id = meeting.pegawai_id', 'left')
+            ->join('menara_pegawai m', 'm.menara_id = p.menara_id', 'left')
+            ->whereIn('meeting.status', ['pending', 'approved'])->where('meeting.waktu_selesai >', $now)
+            ->groupStart()->where('p.id', null)->orWhere('p.is_active', 0)
+            ->orGroupStart()->where('p.menara_id IS NOT NULL')
+            ->groupStart()->where('m.status', null)->orWhereNotIn('m.status', ['AKTIF', 'CUTI'])->orWhere('m.deleted', 1)
+            ->groupEnd()->groupEnd();
+        if ($settings['enabled']) {
+            $query->orGroupStart()->where('p.menara_id', null)->where('p.id !=', (int) $settings['emergency_pegawai_id'])->groupEnd();
+        } else {
+            $query->orWhere('p.sso_only', 1);
+        }
+        return $query->groupEnd();
     }
 
     public function reportList(string $start, string $end, string $status, string $query): BaseBuilder

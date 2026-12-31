@@ -131,7 +131,7 @@ function initMeetings() {
             const list = audit.querySelector('ul');
             list.replaceChildren();
             for (const [label, person, date] of [
-                ['Dibuat', props.pegawai, props.created_at],
+                ['Dibuat', props.created_by_name, props.created_at],
                 ['Diedit', props.last_edited_by_name, props.last_edited_at],
                 ['Status diubah', props.status_changed_by_name, props.status_changed_at],
             ]) {

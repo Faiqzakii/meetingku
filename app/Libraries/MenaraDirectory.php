@@ -5,6 +5,7 @@ namespace App\Libraries;
 use CodeIgniter\Database\BaseConnection;
 use DomainException;
 use RuntimeException;
+use Throwable;
 
 final class MenaraDirectory
 {
@@ -18,43 +19,161 @@ final class MenaraDirectory
             ?? throw new RuntimeException('Status sinkronisasi belum tersedia.');
     }
 
-    public function sync(callable $fetch, bool $snapshot = false): void
+    public function sync(?callable $fetch = null, bool $snapshot = false, bool $scheduled = false): void
     {
         $state = $this->state();
         $revision = (int) $state['revision'];
-        if ($snapshot || $state['cursor'] === null) {
-            [$cursor, $records] = MenaraPages::snapshot($fetch);
-            $this->commitPage($revision, $cursor, $records, true, true);
-            return;
+        $snapshot = $snapshot || $state['cursor'] === null;
+        $run = ['kind' => $snapshot ? 'snapshot' : 'changes', 'started_at' => date('Y-m-d H:i:s')];
+        if (!$this->db->table('menara_sync_runs')->insert($run + ['status' => 'running'])) {
+            throw new RuntimeException('Pencatatan sinkronisasi gagal.');
         }
-        foreach (MenaraPages::changes($fetch, $state['cursor']) as [$cursor, $records, $last]) {
-            $this->commitPage($revision++, $cursor, $records, false, $last);
+        $runId = (int) $this->db->insertID();
+        try {
+            $fetch ??= MenaraClient::configured();
+            if ($snapshot) {
+                [$cursor, $records] = MenaraPages::snapshot($fetch);
+                $departures = [];
+                if ($scheduled && $state['cursor'] !== null) {
+                    // A snapshot hides exits followed by a return. Keep its cursor and replay newer data next sync.
+                    foreach (MenaraPages::changes($fetch, $state['cursor']) as [, , , $exits]) {
+                        $departures += $exits;
+                    }
+                }
+                $this->commitPage($revision, $cursor, $records, true, $state['requested_at'], $runId, $departures);
+            } else {
+                foreach (MenaraPages::changes($fetch, $state['cursor']) as [$cursor, $records, $last, $departures]) {
+                    $this->commitPage($revision++, $cursor, $records, false, $state['requested_at'], $last ? $runId : null, $departures);
+                }
+            }
+        } catch (Throwable $error) {
+            $this->finishRun($runId, 'failed', 'Periksa koneksi, izin Menara, migrasi dan data sinkronisasi.');
+            throw $error;
         }
     }
 
-    private function commitPage(int $revision, string $cursor, array $records, bool $snapshot, bool $last): void
-    {
-        $this->transaction(function () use ($revision, $cursor, $records, $snapshot, $last) {
-            // Compare generations, not opaque cursors: two snapshots can have the same cursor.
+    private function commitPage(
+        int $revision,
+        string $cursor,
+        array $records,
+        bool $snapshot,
+        ?string $requestedAt,
+        ?int $completedRun,
+        array $departures = [],
+    ): void {
+        $this->transaction(function () use ($revision, $cursor, $records, $snapshot, $requestedAt, $completedRun, $departures) {
+            $access = new AccountAccess($this->db);
+            $settings = $access->settings(true);
             $state = ['revision' => $revision + 1, 'cursor' => $cursor];
-            if ($last) {
+            if ($completedRun !== null) {
                 $state['last_sync_at'] = date('Y-m-d H:i:s');
+                if ($requestedAt !== null) {
+                    $state['requested_at'] = null;
+                }
             }
             if ($snapshot) {
                 $state['last_snapshot_at'] = $state['last_sync_at'];
             }
+            // Two snapshots can have the same opaque cursor. Compare local generations instead.
             if (!$this->db->table('menara_sync')->where(['id' => 1, 'revision' => $revision])->update($state)
                 || $this->db->affectedRows() !== 1) {
                 throw new RuntimeException('Sinkronisasi lain telah menyimpan perubahan.');
             }
-            if ($snapshot) {
-                $this->markMissing($records);
-            }
             if ($records !== []) {
+                $before = $this->revoked($access);
+                if ($snapshot) {
+                    $this->markMissing($records);
+                }
                 $this->store($records);
-                $this->review(false, false);
+                $after = $this->revoked($access);
+                // An exit and return can share one changes page. Never restore a prior grant or session.
+                $this->suspend($access, $before, $after, $departures);
+            }
+
+            if ($completedRun !== null) {
+                $message = 'Direktori diperbarui.';
+                $automated = $settings['auto_create'] || $settings['sync_identity'];
+                if ($automated || $records || $departures) {
+                    $plan = new MenaraProvisioning($this->db, $settings);
+                    if ($automated) {
+                        $message = $plan->apply();
+                    }
+                    if ($plan->conflicts()) {
+                        $this->recordConflicts($plan->conflicts());
+                    }
+                }
+                $this->finishRun($completedRun, 'completed', $message);
+                if ($snapshot) {
+                    $this->db->table('menara_sync_runs')->where('started_at <', date('Y-m-d H:i:s', strtotime('-90 days')))->delete();
+                }
             }
         });
+    }
+
+    private function revoked(AccountAccess $access): array
+    {
+        $revoked = [];
+        $rows = $access->employeeQuery()->where('p.menara_id IS NOT NULL')->get();
+        while ($employee = $rows->getUnbufferedRow('array')) {
+            if (!AccountAccess::directoryActive($employee)) {
+                $revoked[$employee['id']] = $employee;
+            }
+        }
+        $rows->freeResult();
+        return $revoked;
+    }
+
+    private function suspend(AccountAccess $access, array $before, array $after, array $departures): void
+    {
+        $exits = array_diff_key($after, $before);
+        foreach (array_chunk(array_keys($departures), 500) as $ids) {
+            $employees = $access->employeeQuery()->whereIn('p.menara_id', array_map('strval', $ids))->get()->getResultArray();
+            foreach ($employees as $employee) {
+                if (!isset($before[$employee['id']])) {
+                    $exits[$employee['id']] = $employee;
+                }
+            }
+        }
+        $priorDepartures = array_filter($before, static fn (array $row): bool => $row['matched_id'] !== null);
+        $admins = array_filter($priorDepartures + $after + $exits, AccountAccess::admin(...));
+        foreach (array_chunk(array_keys($admins), 500) as $ids) {
+            $this->db->table('pegawai')->whereIn('id', $ids)->update(['admin_suspended' => 1]);
+        }
+        $access->revoke(array_keys($exits));
+    }
+
+    public function activity(): array
+    {
+        $state = $this->state();
+        $runs = $this->db->table('menara_sync_runs')->orderBy('id', 'DESC')->get(10)->getResultArray();
+        $latest = $runs[0] ?? null;
+        $warning = match (true) {
+            ($latest['status'] ?? null) === 'failed' => 'Sinkronisasi terakhir gagal. ' . $latest['message'],
+            $state['requested_at'] !== null && strtotime($state['requested_at']) < time() - 600 => 'Permintaan belum selesai. Periksa penjadwal Menara.',
+            $state['last_sync_at'] === null => 'Belum ada sinkronisasi Menara yang berhasil.',
+            strtotime($state['last_sync_at']) < time() - 1800 => 'Data Menara lebih dari 30 menit. Periksa penjadwal sebelum mengubah akses.',
+            strtotime($state['last_snapshot_at']) < time() - 36 * 3600 => 'Snapshot penuh terlambat. Periksa kesehatan sinkronisasi Menara.',
+            default => null,
+        };
+        return [
+            'lastSync' => $state['last_sync_at'], 'requestedAt' => $state['requested_at'],
+            'warning' => $warning, 'runs' => $runs,
+        ];
+    }
+
+    public function request(): void
+    {
+        $this->db->table('menara_sync')->where('id', 1)->where('requested_at', null)
+            ->update(['requested_at' => date('Y-m-d H:i:s')]);
+    }
+
+    private function finishRun(int $id, string $status, string $message): void
+    {
+        if (!$this->db->table('menara_sync_runs')->where('id', $id)->update([
+            'status' => $status, 'finished_at' => date('Y-m-d H:i:s'), 'message' => $message,
+        ])) {
+            throw new RuntimeException('Riwayat sinkronisasi tidak tersimpan.');
+        }
     }
 
     private function markMissing(array $records): void
@@ -102,7 +221,7 @@ final class MenaraDirectory
             if (!$settings || !$this->locked('menara_sync', 'id', ' WHERE id = 1 AND last_snapshot_at IS NOT NULL')) {
                 throw new RuntimeException('Jalankan snapshot Menara terlebih dahulu.');
             }
-            return $this->review(true, $apply, (int) $settings[0]['emergency_pegawai_id']);
+            return $this->review($apply, (int) $settings[0]['emergency_pegawai_id']);
         });
     }
 
@@ -113,19 +232,16 @@ final class MenaraDirectory
         return $this->db->query("SELECT {$columns} FROM {$name}{$where}{$lock}")->getResultArray();
     }
 
-    private function review(bool $link, bool $apply, int $emergency = 0): int
+    private function review(bool $apply, int $emergency): int
     {
-        $columns = 'id, nip, menara_id, is_active';
-        $accounts = $link ? $this->locked('pegawai', $columns . ', is_admin', ' ORDER BY id')
-            : $this->db->table('pegawai')->select($columns)->get()->getResultArray();
+        $accounts = $this->locked('pegawai', 'id, nip, menara_id, is_active, is_admin, admin_suspended, sso_only', ' ORDER BY id');
         $owners = [];
         $hasEmergency = false;
         foreach ($accounts as $account) {
             if ($account['menara_id'] !== null) {
                 $owners[$account['menara_id']] = true;
             } elseif ($apply && $emergency > 0 && (int) $account['id'] === $emergency) {
-                $hasEmergency = (int) $account['is_active'] === 1
-                    && in_array($account['is_admin'], [true, 1, '1', 't', 'true'], true);
+                $hasEmergency = AccountAccess::isEmergency($account, ['emergency_pegawai_id' => $emergency]);
             }
         }
         if ($apply && !$hasEmergency) {
@@ -163,9 +279,7 @@ final class MenaraDirectory
                 continue;
             }
             if (!is_string($nip) || !preg_match('/\A[0-9]{18}\z/', $nip)) {
-                if ($link) {
-                    $issues[] = [$local, null, 'NIP lokal tidak valid'];
-                }
+                $issues[] = [$local, null, 'NIP lokal tidak valid'];
                 continue;
             }
             if ($localCounts[$nip] !== 1) {
@@ -174,7 +288,7 @@ final class MenaraDirectory
             }
             $matches = $byNip[$nip] ?? [];
             if (count($matches) !== 1) {
-                if ($link && $matches === []) {
+                if ($matches === []) {
                     $issues[] = [$local, null, 'NIP tidak ditemukan di Menara'];
                 }
                 continue;
@@ -185,10 +299,7 @@ final class MenaraDirectory
                 $issues[] = [$local, $id, 'ID Menara sudah ditautkan ke akun lain'];
                 continue;
             }
-            if (!$link) {
-                continue;
-            }
-            if ((int) $employee['deleted'] || !in_array($employee['status'], ['AKTIF', 'CUTI'], true)) {
+            if (!AccountAccess::directoryActive($employee)) {
                 $issues[] = [$local, $id, 'Pegawai Menara tidak aktif atau terhapus'];
                 continue;
             }
@@ -198,7 +309,7 @@ final class MenaraDirectory
             }
             ++$count;
         }
-        if ($issues !== [] && (!$link || $apply)) {
+        if ($issues !== [] && $apply) {
             $this->recordConflicts($issues);
         }
         return $count;
@@ -227,7 +338,7 @@ final class MenaraDirectory
 
     private function transaction(callable $work): mixed
     {
-        if (!$this->db->transBegin()) {
+        if ($this->db->transDepth !== 0 || !$this->db->transBegin()) {
             throw new RuntimeException('Gagal memulai transaksi Menara.');
         }
         $committed = false;

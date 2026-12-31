@@ -81,6 +81,37 @@
     </div>
 </form>
 </search>
+<?php if (!$handoverMode && $handoverCount): ?>
+    <p class="handover-panel" role="status">
+        Pemilik <?= (int) $handoverCount ?> meeting tidak dapat mengakses MeetingKu.
+        <a href="<?= site_url('meeting/all?handover=1') ?>#handover">Tinjau rapat yang perlu dialihkan</a>
+    </p>
+<?php elseif ($handoverMode): ?>
+    <section class="handover-panel" id="handover" aria-labelledby="handoverHeading">
+        <h2 id="handoverHeading">Meeting perlu dialihkan</h2>
+        <?php if (!$handoverCandidates): ?>
+            <p>Tidak ada meeting mendatang dari pemilik yang tidak dapat memakai aplikasi.</p>
+        <?php else: ?>
+            <p><?= (int) $handoverCount ?> meeting menunggu atau disetujui yang belum berakhir. Daftar ini mencakup semua tanggal.</p>
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="handoverHeading">
+                <table class="table-modern meeting-table">
+                    <thead><tr><th>Kegiatan</th><th>Pemilik saat ini</th><th>Waktu</th><th>Aksi</th></tr></thead>
+                    <tbody>
+                    <?php foreach ($handoverCandidates as $candidate): ?>
+                        <tr>
+                            <td><?= esc($candidate['nama_keg']) ?></td>
+                            <td><?= esc($candidate['nama_pegawai'] ?? 'Tidak diketahui') ?></td>
+                            <td><?= date('d M Y H.i', strtotime($candidate['waktu_mulai'])) ?></td>
+                            <td><a class="btn btn-secondary" href="<?= esc(base_url('meeting/edit/' . $candidate['id'] . '#handover'), 'attr') ?>">Alihkan</a></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+            <?= view('meeting/pagination', ['pager' => $pager, 'group' => 'handover', 'label' => 'Halaman pengalihan meeting']) ?>
+        <?php endif; ?>
+    </section>
+<?php endif; ?>
 
 <?= view('meeting/table', [
     'rows' => $meetings,

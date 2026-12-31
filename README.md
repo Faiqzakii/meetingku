@@ -78,14 +78,16 @@ Pengunjung hanya melihat rapat yang disetujui, tanpa nama pemohon. Pegawai yang 
 
 ## Accounts SSO dan Menara
 
-**SSO tidak aktif setelah migrasi.** Login lokal tetap tersedia. Accounts memeriksa identitas melalui Google, sedangkan MeetingKu menentukan akun, peran, dan akses. Menara hanya memasok salinan data pegawai. Sinkronisasi dan login tidak membuat akun, tidak menautkan akun otomatis, dan tidak mengubah kata sandi, peran, nomor WhatsApp atau rapat.
+**Pada instalasi baru, SSO dan otomatisasi akun nonaktif.** Accounts memeriksa identitas melalui Google. Jika diaktifkan, sinkronisasi Menara membuat akun pegawai sebelum login pertama. Login sendiri tidak membuat atau menautkan akun. **Peran selalu ditetapkan di MeetingKu**, tidak pernah diimpor dari Accounts atau Menara. Kata sandi, kontak WhatsApp, preferensi dan blokir manual tetap dikelola di MeetingKu.
+
+Saat SSO aktif, hanya admin darurat yang bisa masuk dengan kata sandi MeetingKu. Saat SSO nonaktif, akun lokal dapat memakai kata sandi, tetapi akun khusus SSO tidak bisa masuk. Perubahan metode login dapat mengakhiri sesi.
 
 Akun yang sudah ditautkan harus aktif di MeetingKu dan berstatus `AKTIF` atau `CUTI` tanpa tanda terhapus di Menara, **termasuk saat SSO dimatikan**. Akun lokal yang dinonaktifkan admin tetap nonaktif. Periksa dampaknya sebelum menautkan akun.
 
 ### Persiapan dan migrasi
 
-1. Uji dahulu di lingkungan terpisah. Cadangkan seluruh skema dan data, uji pemulihannya, lalu hentikan sementara penulisan aplikasi, worker dan scheduler. Pastikan tabel `pegawai` memakai InnoDB bila menggunakan MySQL/MariaDB. Periksa `php spark migrate:status` dan panduan upgrade lain di bawah jika ada migrasi lama yang tertunda.
-2. Gunakan PHP 8.2 dengan ekstensi cURL, OpenSSL, mbstring dan sertifikat CA tepercaya. Bangun image baru dan jalankan migrasi sebelum membuka akses. Migrasi `AddAccountsSso` menambah status aktif dan tautan unik pada akun lama, lalu membuat direktori, status sinkronisasi, pengaturan, catatan login dan konflik. ID lama dipertahankan.
+1. Uji pemulihan cadangan di lingkungan terpisah. Gunakan PHP 8.2 atau lebih baru dengan cURL, OpenSSL, mbstring dan CA tepercaya. Pastikan tabel `pegawai` memakai InnoDB di MySQL/MariaDB. Periksa `php spark migrate:status` dan panduan di bawah untuk migrasi lama yang tertunda.
+2. Tutup akses, hentikan semua penulis termasuk aplikasi, worker, kedua scheduler dan proses CLI, lalu cadangkan seluruh skema dan data. Bangun image baru. **Selesaikan migrasi sebelum menyalakan kembali layanan**, termasuk jika SSO tidak digunakan. Setelah `AddAccountsSso` (direktori dan tautan akun lama tanpa mengganti ID), jalankan `AutomateMenara` (otomatisasi dan kontrol akses) lalu `AddMeetingOwnershipHistory` (riwayat pengalihan, dengan pemilik saat migrasi sebagai pembuat awal). Jika migrasi gagal, jangan lanjutkan ke `up`.
 
    ```bash
    docker compose build
@@ -93,8 +95,8 @@ Akun yang sudah ditautkan harus aktif di MeetingKu dan berstatus `AKTIF` atau `C
    docker compose up -d --force-recreate reverse-proxy meetingku-app meetingku-worker meetingku-scheduler
    ```
 
-3. Uji login lama, kalender, CRUD, Zoom, WhatsApp dan `/healthz`. Tanpa SSO, cukup jalankan keempat service seperti biasa. Profil tambahan `menara` tidak perlu diaktifkan.
-4. Sebelum menjalankan `menara:link --apply`, siapkan satu admin lokal aktif yang belum ditautkan. Gunakan kata sandi acak panjang (20–72 byte) dan simpan di pengelola kata sandi. Di menu pengguna → **Pengaturan SSO** (`/admin/sso`), tetapkan admin darurat dan konfirmasi kata sandi akun itu. Uji login darurat, periksa catatan setiap penggunaannya, dan ulangi pengujian **setiap tiga bulan**. Tetapkan pengganti sebelum mengubah akun yang dilindungi.
+3. Uji login, kalender, CRUD, Zoom, WhatsApp dan `/healthz`. Jika tidak memakai Menara, cukup jalankan keempat service utama. Jika sudah memakai Menara, buat ulang juga `meetingku-menara` dari image baru setelah migrasi, meskipun SSO dimatikan. Jangan menyalin rahasia layanan ke profil lain atau membagikan keluaran konfigurasi Compose yang sudah berisi nilainya.
+4. Sebelum menautkan akun atau mengaktifkan otomatisasi, siapkan satu admin lokal aktif tanpa tautan. Gunakan kata sandi acak (20–72 byte) dan simpan di pengelola kata sandi. Di **Pengaturan SSO** (`/admin/sso`), tetapkan admin darurat dan konfirmasi kata sandi akun itu. Uji login darurat, periksa catatan setiap penggunaannya, dan ulangi pengujian **setiap tiga bulan**. Tetapkan pengganti sebelum mengubah akun yang dilindungi.
 
 ### Pendaftaran dan rahasia server
 
@@ -129,12 +131,29 @@ docker compose --profile menara up -d --build meetingku-menara
 
 Hanya NIP **18 digit yang persis sama dan unik di kedua sisi** yang bisa ditautkan. Akun harus aktif, belum tertaut, bukan admin darurat, dan pegawai Menara harus memenuhi syarat. Tautan lama tidak ditimpa. Untuk pengecualian, verifikasi identitas sebelum menautkan secara manual di Pengaturan SSO. Jangan menebak dari nama atau email. Saat login, hanya `menara_id` yang dicocokkan, peka huruf besar/kecil. `sub` dapat berubah.
 
+### Membuat akun sebelum login pertama
+
+1. Setelah snapshot dan penautan akun lama, buka **Pengaturan SSO → Otomatisasi akun Menara**. Centang pembuatan akun dan pilih satu kode unit. Pilih **Seluruh direktori** secara eksplisit hanya jika pegawai tanpa kode unit pun harus disertakan. Cakupan hanya membatasi pembuatan akun baru. Tinjau akses akun lama saat pegawai pindah unit.
+2. Jika diperlukan, aktifkan pembaruan nama dan NIP untuk **seluruh akun tertaut**, terlepas dari unit. Klik **Simulasikan perubahan** (`GET /admin/sso?simulate=1` dengan pilihan formulir). Simulasi membaca salinan direktori tanpa menyimpan perubahan. Periksa jumlah, contoh dan konflik. Perbaiki data sumber atau verifikasi dan tautkan akun lama jika NIP sudah terdaftar.
+3. Klik **Terapkan pilihan simulasi** (`POST /admin/sso`). Jika data berubah, ulangi simulasi. Aktivasi menyimpan pilihan dan meminta sinkronisasi, bukan langsung membuat akun. Pastikan penjadwal Menara berjalan dan periksa riwayat sinkronisasi serta daftar pegawai sebelum mengaktifkan login Accounts.
+4. Pada sinkronisasi yang berhasil, pegawai `AKTIF` atau `CUTI` yang tidak terhapus, memiliki nama dan NIP unik 18 digit serta tidak berkonflik mendapat akun tertaut khusus SSO dengan username NIP dan peran pegawai biasa. Akun lama tidak ditautkan otomatis. **Matikan otomatisasi** menghentikan perubahan berikutnya tanpa menghapus akun atau meniadakan pemeriksaan status.
+
 ### Jadwal dan pemulihan data
 
 Di Coolify, aktifkan profil Compose `menara` (`COMPOSE_PROFILES=menara` pada proses Compose) untuk deployment berikutnya. Jalankan satu `meetingku-menara` selain empat service utama. Tanpa Compose, jalankan `php spark menara:scheduler` dengan pengawas proses terpisah. Jangan mengganti scheduler WhatsApp. Verifikasi service berjalan dan waktu sinkronisasi terus maju. `/healthz` tidak memeriksa Accounts atau Menara.
 
 - Tanpa cursor, `menara:sync` memuat snapshot penuh. Scheduler mengambil perubahan setiap 10 menit dan memuat snapshot harian mulai pukul 02:35 WITA, termasuk jika proses baru hidup setelah jadwal. Perubahan status di sumber baru berlaku di MeetingKu setelah tersalin. Kegagalan sinkronisasi bisa memperpanjang jeda. Bila mendesak, nonaktifkan akun di MeetingKu segera.
-- Halaman perubahan yang selesai tersimpan bersama cursor. Jika gagal, jalankan kembali `php spark menara:sync`. Periksa validitas kunci, izin, jaringan dan TLS. Untuk cursor rusak gunakan `php spark menara:sync --snapshot` seperti di atas. Snapshot kosong, tidak lengkap, berulang, atau kehilangan lebih dari separuh pegawai yang belum terhapus ditolak. Hubungi admin Menara, jangan kosongkan tabel. Pegawai yang hilang dari snapshot valid ditandai terhapus, bukan dihapus permanen.
+- Halaman perubahan yang selesai tersimpan bersama cursor. Saat snapshot harian, penjadwal juga membaca seluruh perubahan sejak cursor sebelumnya untuk mengenali pegawai yang sempat keluar lalu kembali. Data dan cursor snapshot tetap menjadi acuan. Perubahan yang lebih baru diproses pada sinkronisasi berikutnya.
+- Jika gagal, periksa kunci, izin, jaringan dan TLS, lalu jalankan kembali `php spark menara:sync`. Snapshot kosong, tidak lengkap, berulang, atau kehilangan lebih dari separuh pegawai yang belum terhapus ditolak. Hubungi admin Menara, jangan kosongkan tabel. Pegawai yang hilang dari snapshot valid ditandai terhapus, bukan dihapus permanen.
+- Jika cursor lama tidak bisa dipakai, jalankan `php spark menara:sync --snapshot` dari runtime Menara. **Pemulihan manual melewati riwayat perubahan** sehingga pegawai yang sempat keluar lalu kembali bisa luput. Cocokkan riwayat sejak sinkronisasi terakhir dengan admin Menara. Tinjau akses, cabut sesi dan hak admin yang tidak lagi sah, serta periksa antrean pribadi dan kepemilikan rapat sebelum membuka kembali akses.
+
+### Pegawai keluar dan kembali
+
+Saat sinkronisasi mencatat pegawai keluar dari status yang diizinkan atau terhapus, akses akun tertaut dicabut, sesi lama tidak berlaku lagi dan pesan pribadi `pending` untuk pegawai itu dibatalkan. Jika pegawai kembali memenuhi syarat, blokir manual tetap berlaku. Hak admin yang ditangguhkan tidak pulih otomatis. Setelah memeriksa kewenangan pegawai, admin MeetingKu harus mengonfirmasi ulang hak tersebut di **Manajemen Pengguna → Edit**.
+
+Rapat tidak otomatis dihapus atau dialihkan. Untuk rapat mendatang yang pemiliknya tidak bisa mengakses MeetingKu, buka **Semua kegiatan → Tinjau rapat yang perlu dialihkan** (`/meeting/all?handover=1`), pilih **Alihkan**, pilih pegawai yang bisa mengakses aplikasi selain admin darurat, lalu klik **Alihkan meeting**. Periksa pembuat dan riwayat pengalihan di halaman edit.
+
+Pengalihan mengganti token host yang sudah ada, termasuk untuk tautan Zoom manual. Pengumuman perubahan yang masih sesuai tetap mengantre di grup dengan jadwal percobaan yang sama. Jika WhatsApp aktif dan nomor penerima tersedia, pemberitahuan pribadi mengarahkan penanggung jawab baru ke jadwal dan tautan terbaru di MeetingKu. Worker memeriksa kembali pemilik, status rapat, riwayat pengalihan serta nomor penerima dan memakai nama kegiatan terkini saat mengirim.
 
 ### Uji sebelum mengaktifkan SSO
 
@@ -145,7 +164,15 @@ Siapkan HTTPS dan konfigurasi Accounts, snapshot lengkap beserta cursor, admin d
 - Nonaktifkan akun yang sedang login. Pastikan akses berakhir paling lambat satu menit setelah status lokal berubah dan sesi SSO berakhir maksimal 12 jam sejak login meski terus digunakan. Logout harus kembali ke `/login?logged_out=1` tanpa login ulang otomatis.
 - Matikan SSO tanpa rilis, uji admin darurat dan login lokal, lalu periksa log untuk memastikan rahasia tidak tercatat. Aktifkan di deployment tujuan hanya setelah seluruh uji lulus.
 
-**Rollback:** untuk gangguan Accounts, matikan sakelar di Pengaturan SSO dan gunakan admin darurat. Pertahankan sinkronisasi untuk akun tertaut. Jika harus kembali ke versi sebelumnya, batasi akses, hentikan semua penulis dan scheduler termasuk `meetingku-menara`, nonaktifkan profil, lalu cadangkan keadaan terakhir. Periksa `migrate:status` dan batalkan hanya migrasi Accounts jika terisolasi pada batch tersendiri, atau pulihkan backup pra-upgrade dengan kode yang cocok. Rollback skema menghapus tautan, status aktif, direktori, pengaturan, konflik dan catatan autentikasi. Tinjau akun yang sebelumnya dinonaktifkan sebelum membuka versi lama. Rekonsiliasi kiriman WhatsApp dan perubahan sesudah backup sebelum menyalakan worker. Jangan hapus volume.
+**Pemulihan:** jika Accounts bermasalah, masuk sebagai admin darurat dan nonaktifkan SSO. Pertahankan sinkronisasi untuk akun tertaut. Jika pilihan otomatisasi keliru, matikan otomatisasi secara terpisah dan tinjau akun yang sudah berubah.
+
+**Rollback versi:** tutup akses, hentikan semua penulis dan penjadwal termasuk `meetingku-menara`, nonaktifkan profil dan cadangkan keadaan terakhir. Pulihkan cadangan pra-upgrade bersama kode yang sesuai. Sebelum membuka akses, cabut sesi lama dan tinjau ulang akun, hak admin serta perubahan rapat sejak cadangan. Rekonsiliasi kiriman WhatsApp sebelum menyalakan worker. Jangan hapus volume.
+
+Jangan hanya membalik migrasi. Jika perlu menurunkan skema, selesaikan semua penangguhan admin di versi baru **sebelum memulai rollback**. Di **Manajemen Pengguna → Edit**, pilih **Pegawai** untuk melepas hak, atau konfirmasi ulang hanya untuk pegawai aktif yang masih berwenang. Jangan sekadar menghapus tanda penangguhan. `AutomateMenara` menolak dibalik selama hak admin masih ditangguhkan karena versi lama akan mengaktifkannya kembali.
+
+- Pembalikan `AddMeetingOwnershipHistory` menghapus pembuat dan riwayat tanpa mengembalikan pemilik lama. Migrasi ini dapat terlanjur dibalik sebelum `AutomateMenara` menolak rollback.
+- Pembalikan `AutomateMenara` menghapus riwayat sinkronisasi, pengaturan otomatisasi, penanda khusus SSO, versi akses dan penangguhan admin, tetapi tidak membatalkan pembuatan akun, perubahan identitas atau pembatalan pesan.
+- Pembalikan `AddAccountsSso` juga menghapus tautan, status aktif, direktori, pengaturan, konflik dan catatan autentikasi.
 
 ## WhatsApp Gateway
 
@@ -187,7 +214,7 @@ Menghapus meeting membatalkan notifikasi terkait yang masih `pending`. Baris ant
 
 Edit booking memperbarui pengumuman awal yang belum dikirim dan jadwal H-2-nya. Worker mengecek status dan versi booking; perubahan yang lebih baru menggantikan pemberitahuan lama. Notifikasi pribadi memakai nomor pegawai yang terdaftar saat antre dan dicek lagi sebelum kirim. Nomor yang berubah atau tidak lagi terdaftar tidak menerima tautan; pesan lama tanpa identitas yang dapat diverifikasi perlu ditinjau.
 
-Persetujuan memperbarui status pada pengumuman H-2 yang masih antre dan mengantrekan konfirmasi pribadi jika pemohon memiliki nomor WhatsApp. Grup tidak menerima pesan edit hanya karena persetujuan. Perubahan jadwal, ruangan, tautan Zoom, dan pembatalan tetap diumumkan jika booking sudah diumumkan. Pesan grup mengarahkan peserta ke detail meeting tanpa menyertakan tautan Zoom.
+Persetujuan memperbarui status pada pengumuman H-2 yang masih antre dan mengantrekan konfirmasi pribadi jika pemohon memenuhi syarat dan memiliki nomor WhatsApp. Pencabutan akses membatalkan pesan pribadi `pending` yang terkait dengan akun tersebut, bukan pesan grup. Pesan yang sudah dikirim tidak bisa ditarik kembali. Grup tidak menerima pesan edit hanya karena persetujuan. Perubahan jadwal, ruangan, tautan Zoom, dan pembatalan tetap diumumkan jika booking sudah diumumkan. Pesan grup mengarahkan peserta ke detail meeting tanpa menyertakan tautan Zoom.
 
 Pesan `processing` yang klaimnya kedaluwarsa (lima menit), atau yang hasil kirimnya tidak pasti, masuk `needs_review`. Worker tidak mengirimnya ulang sendiri. Dari host yang tepercaya:
 
@@ -224,7 +251,7 @@ GOWA_DEVICE_ID=Meetingku
 WA_DAILY_SUMMARY_GROUP_ID=120363425375670792@g.us
 ```
 
-Jalankan:
+Setelah migrasi selesai (lihat [persiapan dan migrasi](#persiapan-dan-migrasi)), jalankan:
 
 ```bash
 docker compose up -d --build

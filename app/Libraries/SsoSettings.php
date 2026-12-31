@@ -16,7 +16,7 @@ final readonly class SsoSettings
         $this->access = new AccountAccess($db);
     }
 
-    public function overview(): array
+    public function overview(array $query = []): array
     {
         $settings = $this->access->settings();
         $sync = $this->db->table('menara_sync')->where('id', 1)->get()->getRowArray();
@@ -33,6 +33,19 @@ final readonly class SsoSettings
             ->where(['event' => 'emergency_login', 'pegawai_id' => $settings['emergency_pegawai_id']])
             ->orderBy('id', 'DESC')->get(1)->getRowArray();
 
+        $directory = new MenaraDirectory($this->db);
+        $units = array_column($this->db->table('menara_pegawai')->distinct()->select('unit_code')
+            ->where('deleted', 0)->where('unit_code IS NOT NULL')->orderBy('unit_code')->get()->getResultArray(), 'unit_code');
+        $options = array_intersect_key($settings, array_flip(['auto_create', 'sync_identity', 'provision_unit']));
+        $preview = $previewError = null;
+        if (($query['simulate'] ?? null) === '1') {
+            try {
+                $options = $this->options($query);
+                $preview = (new MenaraProvisioning($this->db, $options + $settings))->preview($options, $settings, $sync);
+            } catch (DomainException $e) {
+                $previewError = $e->getMessage();
+            }
+        }
         return [
             'pageTitle' => 'Pengaturan SSO',
             'enabled' => (bool) $settings['enabled'],
@@ -44,6 +57,12 @@ final readonly class SsoSettings
             'employees' => $employees,
             'available' => $available,
             'conflicts' => $conflicts,
+            'options' => $options,
+            'automated' => $settings['auto_create'] || $settings['sync_identity'],
+            'units' => $units,
+            'preview' => $preview,
+            'previewError' => $previewError,
+            'activity' => $directory->activity(),
         ];
     }
 
@@ -81,10 +100,15 @@ final readonly class SsoSettings
         try {
             // Serialize designation with employee edits, deletes and the one-time NIP mapping.
             $settings = $this->access->settings(true);
+            if (!$this->access->lockedAdmin($settings, $actor)) {
+                throw new DomainException('Akses admin sudah berubah. Masuk kembali untuk melanjutkan.');
+            }
             $action = $input['action'] ?? null;
             $message = match ($action) {
                 'enable', 'disable' => $this->toggle($settings, $action === 'enable'),
                 'resolve' => $this->resolve(self::positiveId($input['conflict_id'] ?? null)),
+                'automation' => $this->automation($settings, $input),
+                'request_sync' => $this->requestSync(),
                 'link', 'unlink', 'activate', 'deactivate', 'emergency' => $this->employeeChange($settings, $input, $actor),
                 default => throw new DomainException('Pilih tindakan yang tersedia.'),
             };
@@ -126,6 +150,53 @@ final readonly class SsoSettings
         return $enabled ? 'SSO aktif. Gunakan Accounts untuk masuk.' : 'SSO nonaktif. Login lokal tersedia kembali.';
     }
 
+    private function options(array $input): array
+    {
+        foreach (['auto_create', 'sync_identity'] as $key) {
+            if (!in_array($input[$key] ?? '0', ['0', '1'], true)) {
+                throw new DomainException('Pilihan otomatisasi tidak valid.');
+            }
+        }
+        $create = ($input['auto_create'] ?? '0') === '1';
+        $unit = $input['provision_unit'] ?? '';
+        if ($create && (!is_string($unit) || $unit === '' || ($unit !== '*' && !$this->db->table('menara_pegawai')
+            ->where(['unit_code' => $unit, 'deleted' => 0])->countAllResults()))) {
+            throw new DomainException('Pilih kode unit atau seluruh direktori untuk membuat akun baru.');
+        }
+        return [
+            'auto_create' => (int) $create,
+            'sync_identity' => (int) (($input['sync_identity'] ?? '0') === '1'),
+            'provision_unit' => $create && $unit !== '*' ? $unit : null,
+        ];
+    }
+
+    private function automation(array $settings, array $input): string
+    {
+        $options = $this->options($input);
+        $enabled = $options['auto_create'] || $options['sync_identity'];
+        if ($enabled) {
+            $directory = new MenaraDirectory($this->db);
+            $plan = new MenaraProvisioning($this->db, $options + $settings);
+            $preview = $plan->preview($options, $settings, $directory->state());
+            if (!$preview['ready']) {
+                throw new DomainException('Siapkan snapshot Menara dan satu admin darurat terlebih dahulu.');
+            }
+            if (!is_string($input['preview'] ?? null) || !hash_equals($preview['token'], $input['preview'])) {
+                throw new DomainException('Jalankan ulang simulasi. Pilihan atau data pegawai sudah berubah.');
+            }
+            $directory->request();
+        }
+        $this->db->table('sso_settings')->where('id', 1)->update($options);
+        return $enabled ? 'Pilihan disimpan. Penjadwal Menara akan menyinkronkan akun.'
+            : 'Otomatisasi dimatikan. Akun dan pemeriksaan status Menara tetap berlaku.';
+    }
+
+    private function requestSync(): string
+    {
+        (new MenaraDirectory($this->db))->request();
+        return 'Permintaan dicatat. Penjadwal Menara akan menjalankan sinkronisasi.';
+    }
+
     private function resolve(int $id): string
     {
         $this->db->table('menara_conflicts')->where('id', $id)->delete();
@@ -145,7 +216,7 @@ final readonly class SsoSettings
         $action = $input['action'];
         if ($action === 'emergency') {
             $password = $input['password'] ?? null;
-            if (!bool_val($employee['is_admin']) || (int) $employee['is_active'] !== 1 || $employee['menara_id'] !== null
+            if (!AccountAccess::admin($employee) || $employee['sso_only'] || (int) $employee['is_active'] !== 1 || $employee['menara_id'] !== null
                 || !is_string($password) || mb_strlen(trim($password)) < 20 || strlen($password) > 72
                 || !password_verify($password, $employee['password'])) {
                 throw new DomainException('Periksa akun admin dan kata sandinya. Gunakan kata sandi acak sepanjang 20–72 byte.');
@@ -160,10 +231,13 @@ final readonly class SsoSettings
                 throw new DomainException('Pilih akun yang belum terhubung dan ID Menara yang valid.');
             }
             $record = $this->db->table('menara_pegawai')->where('menara_id', $menaraId)->get()->getRowArray();
-            if ($record === null || $record['menara_id'] !== $menaraId || (int) $record['deleted'] !== 0
-                || !in_array($record['status'], ['AKTIF', 'CUTI'], true)
+            if (!AccountAccess::directoryActive($record) || $record['menara_id'] !== $menaraId
                 || $this->db->table('pegawai')->where('menara_id', $menaraId)->countAllResults() > 0) {
                 throw new DomainException('Pegawai Menara tidak tersedia atau sudah terhubung ke akun lain.');
+            }
+            if ($record['nip'] !== null && ($record['nip'] !== $employee['nip']
+                || $this->db->table('menara_pegawai')->where('nip', $record['nip'])->countAllResults() !== 1)) {
+                throw new DomainException('NIP berbeda atau ganda. Periksa identitas sebelum menautkan akun.');
             }
             $data = ['menara_id' => $menaraId];
             $message = 'Akun terhubung ke Menara.';
@@ -171,11 +245,19 @@ final readonly class SsoSettings
             if ($employee['menara_id'] === null || $employee['menara_id'] !== ($input['menara_id'] ?? null)) {
                 throw new DomainException('Tautan sudah berubah. Periksa kembali data terbaru.');
             }
+            $linked = $this->access->employee($id, true);
+            if ($employee['sso_only'] || !AccountAccess::eligible($linked)) {
+                throw new DomainException('Tautan akun khusus SSO atau pegawai nonaktif tidak dapat dilepas.');
+            }
+            $this->access->revoke([$id]);
             $data = ['menara_id' => null];
             $message = 'Tautan Menara dilepas.';
         } else {
             if ($action === 'deactivate' && $id === $actor) {
                 throw new DomainException('Anda tidak dapat menonaktifkan akun sendiri.');
+            }
+            if ($action === 'deactivate' && $employee['is_active']) {
+                $this->access->revoke([$id]);
             }
             $data = ['is_active' => (int) ($action === 'activate')];
             $message = $action === 'activate' ? 'Akun MeetingKU aktif.' : 'Akun MeetingKU dinonaktifkan.';

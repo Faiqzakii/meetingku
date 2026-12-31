@@ -55,7 +55,7 @@ final class MenaraPages
             if (isset($seen[$next]) && ($next !== $cursor || $page['hasMore'] || $page['data'] !== [])) {
                 throw new RuntimeException('Cursor Menara berulang.');
             }
-            $records = [];
+            $records = $departures = [];
             foreach ($page['data'] as $change) {
                 $action = $change['action'] ?? null;
                 if (!in_array($action, ['CREATE', 'UPDATE', 'UPSERT', 'INSERT', 'DELETE'], true)) {
@@ -66,9 +66,13 @@ final class MenaraPages
                     $record['deleted'] = 1;
                 }
                 $id = $record['menara_id'];
+                if (!empty($record['deleted']) || (array_key_exists('status', $record)
+                    && !in_array($record['status'], ['AKTIF', 'CUTI'], true))) {
+                    $departures[$id] = true;
+                }
                 $records[$id] = $record + ($records[$id] ?? []);
             }
-            yield [$next, $records, !$page['hasMore']];
+            yield [$next, $records, !$page['hasMore'], $departures];
             $cursor = $next;
         } while ($page['hasMore']);
     }
@@ -124,6 +128,21 @@ final class MenaraPages
                 throw new RuntimeException('Data pegawai Menara tidak valid.');
             }
             $record[$field === 'namaLengkap' ? 'nama' : $field] = $value;
+        }
+        if (array_key_exists('unitKerja', $employee)) {
+            $unit = $employee['unitKerja'];
+            if ($unit === null) {
+                $record['unit_code'] = null;
+            } elseif (!is_array($unit)) {
+                throw new RuntimeException('Unit kerja Menara tidak valid.');
+            } elseif (array_key_exists('code', $unit)) {
+                $code = $unit['code'];
+                if ($code !== null && (!is_string($code) || $code === '' || mb_strlen($code) > 64
+                    || preg_match('/[\\x00-\\x1f\\x7f]/', $code))) {
+                    throw new RuntimeException('Kode unit Menara tidak valid.');
+                }
+                $record['unit_code'] = $code;
+            }
         }
         if (array_key_exists('deleted', $employee)) {
             if (!is_bool($employee['deleted'])) {
