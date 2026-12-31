@@ -93,6 +93,22 @@ cookie.httponly = true
 cookie.samesite = 'Lax'
 
 #--------------------------------------------------------------------
+# ACCOUNTS (optional; web runtime only, HTTPS at the domain root)
+#--------------------------------------------------------------------
+
+# ACCOUNTS_URL = 'https://accounts.kaltarastats.id'
+# ACCOUNTS_CLIENT_ID = 'meetingku'
+# ACCOUNTS_CLIENT_SECRET = ''
+
+#--------------------------------------------------------------------
+# MENARA (optional; sync CLI runtime only, scope pegawai:read)
+#--------------------------------------------------------------------
+
+# MENARA_URL = 'https://menara.kaltarastats.id'
+# MENARA_API_KEY = ''
+# For Compose scheduling only: COMPOSE_PROFILES=menara
+
+#--------------------------------------------------------------------
 # WHATSAPP (external GOWA; backend only)
 #--------------------------------------------------------------------
 
