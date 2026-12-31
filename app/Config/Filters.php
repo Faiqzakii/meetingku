@@ -4,7 +4,6 @@ namespace Config;
 
 use CodeIgniter\Config\BaseConfig;
 use CodeIgniter\Filters\CSRF;
-use CodeIgniter\Filters\DebugToolbar;
 use CodeIgniter\Filters\Honeypot;
 use CodeIgniter\Filters\InvalidChars;
 use CodeIgniter\Filters\SecureHeaders;
@@ -17,7 +16,7 @@ class Filters extends BaseConfig
      */
     public array $aliases = [
         'csrf'          => CSRF::class,
-        'toolbar'       => DebugToolbar::class,
+        'toolbar'       => \App\Filters\SafeDebugToolbar::class,
         'honeypot'      => Honeypot::class,
         'invalidchars'  => InvalidChars::class,
         'secureheaders' => SecureHeaders::class,
@@ -36,7 +35,6 @@ class Filters extends BaseConfig
         'before' => [
             'csrf' => ['except' => [
                 'healthz', // Read-only internal HTTP probe must not issue secure CSRF cookies.
-                'auth/logout',
             ]],
             'invalidchars',
             'current-identity' => ['except' => ['healthz']],
@@ -84,13 +82,8 @@ class Filters extends BaseConfig
             ]
         ],
         'public' => [
-            'before' => [
-                'auth/*'
-            ],
-            'except' => [
-                'auth/logout'  // Logout requires auth filter
-            ]
-        ]
+            'before' => ['login', 'auth/login', 'sso/start'],
+        ],
     ];
 
     /**

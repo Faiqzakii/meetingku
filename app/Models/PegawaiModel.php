@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Libraries\AccountAccess;
 use Closure;
 use CodeIgniter\Database\Exceptions\DatabaseException;
 use CodeIgniter\Model;
@@ -159,6 +160,10 @@ class PegawaiModel extends Model
 
         $committed = false;
         try {
+            $settings = (new AccountAccess($this->db))->settings(true);
+            if ((int) $settings['emergency_pegawai_id'] === $id) {
+                return 'emergency';
+            }
             $employee = $this->db->table($this->table)->where('id', $id);
             $result = $this->db->query($employee->getCompiledSelect() . $this->rowLock());
             if ($result === false) {

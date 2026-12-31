@@ -2,6 +2,7 @@
 
 namespace App\Controllers;
 
+use App\Libraries\AccountAccess;
 use App\Libraries\EmployeeXlsxReader;
 use App\Models\PegawaiModel;
 use CodeIgniter\Controller;
@@ -38,7 +39,18 @@ class PegawaiController extends Controller
 
         $data['pegawai'] = $this->pegawaiModel->findAll();
         $data['isAdmin'] = $this->isAdmin();
+        $data['emergencyId'] = $data['isAdmin'] ? $this->emergencyId() : null;
         return view('pegawai/index', $data);
+    }
+
+    private function emergencyId(): int
+    {
+        return (int) (new AccountAccess(db_connect()))->settings()['emergency_pegawai_id'];
+    }
+
+    private function protectedAccount()
+    {
+        return redirect()->to('/pegawai')->with('error', 'Ganti admin darurat di Pengaturan SSO sebelum mengubah atau menghapus akun ini.');
     }
 
     public function create()
@@ -60,8 +72,7 @@ class PegawaiController extends Controller
 
         if ($this->pegawaiModel->insert($data) === false) {
             return redirect()->back()
-                ->with('errors', $this->pegawaiModel->errors())
-                ->withInput();
+                ->with('errors', $this->pegawaiModel->errors());
         }
 
         return redirect()->to('/pegawai')->with('success', 'Pegawai berhasil ditambahkan');
@@ -76,6 +87,9 @@ class PegawaiController extends Controller
         $data['pegawai'] = $this->pegawaiModel->find($id);
         if (!$data['pegawai']) {
             return redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan');
+        }
+        if ($this->emergencyId() === (int) $id) {
+            return $this->protectedAccount();
         }
         $data['revision'] = PegawaiModel::revision($data['pegawai']);
 
@@ -99,6 +113,7 @@ class PegawaiController extends Controller
         $edit = '/pegawai/edit/' . (int) $id;
 
         return match ($result) {
+            'emergency' => $this->protectedAccount(),
             'updated' => redirect()->to('/pegawai')->with('success', 'Pegawai berhasil diupdate'),
             'unchanged' => redirect()->to('/pegawai')->with('success', 'Tidak ada perubahan pada data pegawai'),
             'missing' => redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan'),
@@ -106,7 +121,7 @@ class PegawaiController extends Controller
                 ->with('errors', ['revision' => 'Data pegawai sudah berubah. Periksa data terbaru sebelum menyimpan kembali.']),
             'invalid' => redirect()->to($edit)
                 ->with('errors', $this->pegawaiModel->errors())
-                ->withInput(),
+                ->with('_ci_old_input', ['post' => array_diff_key($input, ['password' => true])]),
             default => redirect()->to($edit)->with('errors', ['save' => 'Data pegawai tidak dapat disimpan.']),
         };
     }
@@ -118,6 +133,7 @@ class PegawaiController extends Controller
         }
 
         return match ($this->pegawaiModel->deleteWithoutActiveBookings((int) $id)) {
+            'emergency' => $this->protectedAccount(),
             'deleted' => redirect()->to('/pegawai')->with('success', 'Pegawai berhasil dihapus'),
             'missing' => redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan'),
             'bookings' => redirect()->to('/pegawai')->with(

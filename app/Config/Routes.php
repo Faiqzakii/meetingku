@@ -10,9 +10,14 @@ use CodeIgniter\Router\RouteCollection;
 $routes->get('healthz', 'HealthController::index');
 
 // Auth Routes
+$routes->get('login', 'AuthController::login');
 $routes->get('auth/login', 'AuthController::login');
 $routes->post('auth/login', 'AuthController::attemptLogin');
-$routes->get('auth/logout', 'AuthController::logout');
+$routes->get('sso/start', 'AuthController::start');
+$routes->get('sso/callback', 'AuthController::callback');
+$routes->post('logout', 'AuthController::logout', ['filter' => 'auth']);
+$routes->get('admin/sso', 'SsoController::index', ['filter' => ['auth', 'admin']]);
+$routes->post('admin/sso', 'SsoController::update', ['filter' => ['auth', 'admin']]);
 
 // Meeting Routes
 $routes->get('meeting/calendar', 'MeetingController::calendar');
