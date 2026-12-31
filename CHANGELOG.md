@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Optional Accounts sign-in with Menara employee sync, explicit account linking and emergency administrator access. Back up and migrate before upgrade. SSO and the `menara` Compose profile are off by default; see [setup and rollback](README.md#accounts-sso-dan-menara).
+
 ### Fixed
 - Restrict Zoom host links to the booking owner and administrators, rotate unexpired host tokens, and prevent shared Zoom sessions from being changed or deleted by one booking.
 - Remove legacy session archives, dumps, and logs from the release. Upgrade CodeIgniter, PhpSpreadsheet, and PHPUnit and require PHP 8.2.

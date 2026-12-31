@@ -22,7 +22,7 @@ MeetingKu adalah aplikasi manajemen rapat berbasis CodeIgniter 4 untuk menjadwal
 ## Struktur Penting
 
 - `app/Controllers`, `app/Models`, `app/Views` — kode aplikasi utama.
-- `app/Commands` — worker dan scheduler WhatsApp.
+- `app/Commands` — worker dan scheduler WhatsApp, sinkronisasi dan penautan Menara.
 - `app/Database/Migrations` — migrasi skema dan data aplikasi.
 - `docker/`, `Dockerfile`, `docker-compose.yml` — deploy container.
 - `writable/` — runtime logs/cache/session/uploads; tidak untuk commit.
@@ -75,6 +75,77 @@ MeetingKu adalah aplikasi manajemen rapat berbasis CodeIgniter 4 untuk menjadwal
 Di Kalender, memilih ruangan langsung memperbarui filter. Untuk mendapatkan tautan agenda, buka **Ruangan → Agenda** saat login. Tautan `/ruangan/{id}/meetings` bisa dibagikan dan dibuka tanpa login; jika tidak menyertakan `?date=YYYY-MM-DD`, agenda menampilkan tanggal hari ini.
 
 Pengunjung hanya melihat rapat yang disetujui, tanpa nama pemohon. Pegawai yang sudah login melihat semua status. Tambah, edit, dan hapus ruangan tetap khusus admin.
+
+## Accounts SSO dan Menara
+
+**SSO tidak aktif setelah migrasi.** Login lokal tetap tersedia. Accounts memeriksa identitas melalui Google, sedangkan MeetingKu menentukan akun, peran, dan akses. Menara hanya memasok salinan data pegawai. Sinkronisasi dan login tidak membuat akun, tidak menautkan akun otomatis, dan tidak mengubah kata sandi, peran, nomor WhatsApp atau rapat.
+
+Akun yang sudah ditautkan harus aktif di MeetingKu dan berstatus `AKTIF` atau `CUTI` tanpa tanda terhapus di Menara, **termasuk saat SSO dimatikan**. Akun lokal yang dinonaktifkan admin tetap nonaktif. Periksa dampaknya sebelum menautkan akun.
+
+### Persiapan dan migrasi
+
+1. Uji dahulu di lingkungan terpisah. Cadangkan seluruh skema dan data, uji pemulihannya, lalu hentikan sementara penulisan aplikasi, worker dan scheduler. Pastikan tabel `pegawai` memakai InnoDB bila menggunakan MySQL/MariaDB. Periksa `php spark migrate:status` dan panduan upgrade lain di bawah jika ada migrasi lama yang tertunda.
+2. Gunakan PHP 8.2 dengan ekstensi cURL, OpenSSL, mbstring dan sertifikat CA tepercaya. Bangun image baru dan jalankan migrasi sebelum membuka akses. Migrasi `AddAccountsSso` menambah status aktif dan tautan unik pada akun lama, lalu membuat direktori, status sinkronisasi, pengaturan, catatan login dan konflik. ID lama dipertahankan.
+
+   ```bash
+   docker compose build
+   docker compose run --rm --no-deps meetingku-app php spark migrate
+   docker compose up -d --force-recreate reverse-proxy meetingku-app meetingku-worker meetingku-scheduler
+   ```
+
+3. Uji login lama, kalender, CRUD, Zoom, WhatsApp dan `/healthz`. Tanpa SSO, cukup jalankan keempat service seperti biasa. Profil tambahan `menara` tidak perlu diaktifkan.
+4. Sebelum menjalankan `menara:link --apply`, siapkan satu admin lokal aktif yang belum ditautkan. Gunakan kata sandi acak panjang (20–72 byte) dan simpan di pengelola kata sandi. Di menu pengguna → **Pengaturan SSO** (`/admin/sso`), tetapkan admin darurat dan konfirmasi kata sandi akun itu. Uji login darurat, periksa catatan setiap penggunaannya, dan ulangi pengujian **setiap tiga bulan**. Tetapkan pengganti sebelum mengubah akun yang dilindungi.
+
+### Pendaftaran dan rahasia server
+
+Gunakan satu domain HTTPS di root, tanpa subfolder. Saat siap diuji, kirim nama **MeetingKu**, client ID tetap (contoh `meetingku`), halaman login `https://meeting.kaltarastats.id/login` dan callback `https://meeting.kaltarastats.id/sso/callback` kepada admin Accounts. Ganti host pada kedua URL sesuai deployment. Protokol, domain dan path callback harus persis sama, tanpa garis miring tambahan. Pastikan URL kembali setelah logout adalah `https://meeting.kaltarastats.id/login?logged_out=1`.
+
+```ini
+APP_BASE_URL=https://meeting.kaltarastats.id
+ACCOUNTS_URL=https://accounts.kaltarastats.id
+ACCOUNTS_CLIENT_ID=meetingku
+MENARA_URL=https://menara.kaltarastats.id
+```
+
+Untuk instalasi tanpa Compose, gunakan `app.baseURL` sebagai pengganti `APP_BASE_URL`. Simpan `ACCOUNTS_CLIENT_SECRET` yang hanya tampil sekali melalui kanal aman di runtime web. Minta `MENARA_API_KEY` dengan izin `pegawai:read` ke admin Menara dan pasang hanya pada runtime sinkronisasi. Gunakan secret platform, bukan argumen command, Git, email, chat, kode browser atau build image. Jika bocor, minta secret/kunci baru dan cabut yang lama. Recreate service terkait setelah konfigurasi berubah.
+
+Pastikan cookie sesi `Secure`, `HttpOnly`, `SameSite=Lax`, jam server akurat dan HTTPS diteruskan oleh proxy tepercaya. Matikan debug di deployment. Atur juga proxy luar, termasuk Traefik/Coolify, APM dan log agar tidak menyimpan query callback, header `Referer`, `Authorization`, cookie, token, URL logout berisi token atau data pribadi. Batasi akses dan masa simpan salinan direktori, log dan backup.
+
+### Memuat data dan menautkan akun
+
+Jalankan dari host tepercaya dengan konfigurasi deployment. Subcommand setelah `php spark` juga bisa dijalankan langsung tanpa Docker.
+
+```bash
+docker compose --profile menara run --rm --no-deps meetingku-menara php spark menara:sync --snapshot
+docker compose --profile menara run --rm --no-deps meetingku-menara php spark menara:link
+```
+
+`menara:link` hanya menghitung calon tautan. Periksa NIP dan konflik di Pengaturan SSO, pastikan cadangan serta admin darurat siap, lalu jalankan sekali:
+
+```bash
+docker compose --profile menara run --rm --no-deps meetingku-menara php spark menara:link --apply
+docker compose --profile menara up -d --build meetingku-menara
+```
+
+Hanya NIP **18 digit yang persis sama dan unik di kedua sisi** yang bisa ditautkan. Akun harus aktif, belum tertaut, bukan admin darurat, dan pegawai Menara harus memenuhi syarat. Tautan lama tidak ditimpa. Untuk pengecualian, verifikasi identitas sebelum menautkan secara manual di Pengaturan SSO. Jangan menebak dari nama atau email. Saat login, hanya `menara_id` yang dicocokkan, peka huruf besar/kecil. `sub` dapat berubah.
+
+### Jadwal dan pemulihan data
+
+Di Coolify, aktifkan profil Compose `menara` (`COMPOSE_PROFILES=menara` pada proses Compose) untuk deployment berikutnya. Jalankan satu `meetingku-menara` selain empat service utama. Tanpa Compose, jalankan `php spark menara:scheduler` dengan pengawas proses terpisah. Jangan mengganti scheduler WhatsApp. Verifikasi service berjalan dan waktu sinkronisasi terus maju. `/healthz` tidak memeriksa Accounts atau Menara.
+
+- Tanpa cursor, `menara:sync` memuat snapshot penuh. Scheduler mengambil perubahan setiap 10 menit dan memuat snapshot harian mulai pukul 02:35 WITA, termasuk jika proses baru hidup setelah jadwal. Perubahan status di sumber baru berlaku di MeetingKu setelah tersalin. Kegagalan sinkronisasi bisa memperpanjang jeda. Bila mendesak, nonaktifkan akun di MeetingKu segera.
+- Halaman perubahan yang selesai tersimpan bersama cursor. Jika gagal, jalankan kembali `php spark menara:sync`. Periksa validitas kunci, izin, jaringan dan TLS. Untuk cursor rusak gunakan `php spark menara:sync --snapshot` seperti di atas. Snapshot kosong, tidak lengkap, berulang, atau kehilangan lebih dari separuh pegawai yang belum terhapus ditolak. Hubungi admin Menara, jangan kosongkan tabel. Pegawai yang hilang dari snapshot valid ditandai terhapus, bukan dihapus permanen.
+
+### Uji sebelum mengaktifkan SSO
+
+Siapkan HTTPS dan konfigurasi Accounts, snapshot lengkap beserta cursor, admin darurat aktif tanpa tautan, dan minimal satu akun tertaut yang memenuhi syarat. Periksa seluruh akun yang memerlukan akses. Aktifkan sakelar **Pengaturan SSO** di lingkungan uji terlebih dahulu.
+
+- Uji dengan penyedia asli dan akun uji berizin. Pastikan **ID token terverifikasi benar-benar memuat `menara_id`** meskipun klaim itu tidak tercantum di discovery. Jangan salin token ke layanan lain atau log. Tautan Google pertama dengan NIP dan kode WhatsApp dilakukan di Accounts.
+- Uji login melalui `/login`, peran lokal, penolakan login yang dibatalkan, akun tidak tertaut atau nonaktif tanpa akun baru, dan penghapusan di Menara. Pastikan perubahan dan snapshot terjadwal berhasil.
+- Nonaktifkan akun yang sedang login. Pastikan akses berakhir paling lambat satu menit setelah status lokal berubah dan sesi SSO berakhir maksimal 12 jam sejak login meski terus digunakan. Logout harus kembali ke `/login?logged_out=1` tanpa login ulang otomatis.
+- Matikan SSO tanpa rilis, uji admin darurat dan login lokal, lalu periksa log untuk memastikan rahasia tidak tercatat. Aktifkan di deployment tujuan hanya setelah seluruh uji lulus.
+
+**Rollback:** untuk gangguan Accounts, matikan sakelar di Pengaturan SSO dan gunakan admin darurat. Pertahankan sinkronisasi untuk akun tertaut. Jika harus kembali ke versi sebelumnya, batasi akses, hentikan semua penulis dan scheduler termasuk `meetingku-menara`, nonaktifkan profil, lalu cadangkan keadaan terakhir. Periksa `migrate:status` dan batalkan hanya migrasi Accounts jika terisolasi pada batch tersendiri, atau pulihkan backup pra-upgrade dengan kode yang cocok. Rollback skema menghapus tautan, status aktif, direktori, pengaturan, konflik dan catatan autentikasi. Tinjau akun yang sebelumnya dinonaktifkan sebelum membuka versi lama. Rekonsiliasi kiriman WhatsApp dan perubahan sesudah backup sebelum menyalakan worker. Jangan hapus volume.
 
 ## WhatsApp Gateway
 
