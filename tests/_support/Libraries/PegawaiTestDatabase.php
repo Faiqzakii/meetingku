@@ -2,8 +2,10 @@
 
 namespace Tests\Support\Libraries;
 
+use App\Database\Migrations\AddAccountsSso;
 use CodeIgniter\Config\Factories;
 use CodeIgniter\Database\BaseConnection;
+use CodeIgniter\Database\SQLite3\Forge;
 use Config\Database;
 
 final class PegawaiTestDatabase
@@ -28,6 +30,8 @@ final class PegawaiTestDatabase
                 terima_notif_offline INTEGER DEFAULT 0, terima_notif_zoom INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT
             )
             SQL);
+        require_once APPPATH . 'Database/Migrations/2026-12-31-000001_AddAccountsSso.php';
+        (new AddAccountsSso(new Forge($db)))->up();
 
         return $db;
     }
