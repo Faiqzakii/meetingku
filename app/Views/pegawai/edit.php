@@ -3,10 +3,7 @@
 <?= $this->section('content') ?>
 <div class="page-header">
     <div>
-        <h2 class="page-title">
-            <i class="fas fa-user-pen" aria-hidden="true"></i>
-            Edit Pegawai
-        </h2>
+        <h1 class="page-title">Edit pegawai</h1>
         <p class="page-subtitle"><?= esc($pegawai['nama']) ?> · <?= esc($pegawai['nip']) ?></p>
     </div>
     <div class="page-actions">
@@ -31,7 +28,7 @@
 
 <div class="card">
     <div class="card-section">
-        <form action="<?= base_url('pegawai/update/' . $pegawai['id']) ?>" method="POST" class="stack js-validated" novalidate>
+        <form action="<?= base_url('pegawai/update/' . $pegawai['id']) ?>" method="POST" class="form-grid js-validated" novalidate>
             <?= csrf_field() ?>
             <input type="hidden" name="_method" value="PUT">
             <input type="hidden" name="revision" value="<?= esc(old('revision', $revision), 'attr') ?>">
@@ -85,7 +82,7 @@
             </div>
 
             <div class="field">
-                <label class="field-label" for="is_admin">Role</label>
+                <label class="field-label" for="is_admin">Peran</label>
                 <?php $currentIsAdmin = bool_val(old('is_admin', $pegawai['is_admin'] ?? false)); ?>
                 <select class="input" id="is_admin" name="is_admin" required>
                     <option value="0" <?= $currentIsAdmin ? '' : 'selected' ?>>Pegawai</option>
@@ -93,7 +90,7 @@
                 </select>
             </div>
 
-            <div class="row-actions" style="justify-content:flex-end;margin-top:8px;">
+            <div class="row-actions col-span-2" style="justify-content:flex-end;margin-top:8px;">
                 <a href="<?= base_url('pegawai') ?>" class="btn btn-secondary">Batal</a>
                 <button type="submit" class="btn btn-primary"><i class="fas fa-floppy-disk" aria-hidden="true"></i> Simpan</button>
             </div>

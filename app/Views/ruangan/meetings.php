@@ -9,11 +9,8 @@ $backUrl = $loggedIn
 
 <div class="page-header">
     <div>
-        <h2 class="page-title">
-            <i class="fas fa-calendar-alt" aria-hidden="true"></i>
-            Agenda · <?= esc($ruangan['nama_ruangan']) ?>
-        </h2>
-        <p class="page-subtitle"><?= esc($ruangan['tipe']) ?> · <?= date('l, d F Y', strtotime($date)) ?></p>
+        <h1 class="page-title">Agenda · <?= esc($ruangan['nama_ruangan']) ?></h1>
+        <p class="page-subtitle"><?= esc($ruangan['tipe']) ?> · <?= esc(\CodeIgniter\I18n\Time::parse($date, null, 'id')->toLocalizedString('EEEE, d MMMM yyyy')) ?></p>
     </div>
     <div class="page-actions">
         <a href="<?= esc($backUrl, 'attr') ?>" class="btn btn-ghost">

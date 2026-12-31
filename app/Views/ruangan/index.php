@@ -1,74 +1,28 @@
 <?= $this->extend('layout') ?>
 
 <?= $this->section('styles') ?>
-<style>
-    .ruangan-list { container-type: inline-size; }
-    .ruangan-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-    .ruangan-filters .field { flex: 1 1 15rem; }
-    .ruangan-filters .input { min-height: 44px; }
-    .ruangan-table thead th:first-child { width: 55%; }
-    .ruangan-table thead th:last-child { width: 1%; }
-    .ruangan-table thead th:last-child,
-    .ruangan-table tbody td:last-child { text-align: right; }
-    .ruangan-table .ruangan-name {
-        font-size: 1rem;
-        font-weight: 600;
-        text-align: left;
-        overflow-wrap: anywhere;
-    }
-    .ruangan-table :is(.badge-status, .row-actions) { white-space: nowrap; }
-    #ruanganNoMatches:empty { padding: 0; }
-
-    @container (max-width: 36rem) {
-        .ruangan-filters { padding: 14px; border-bottom: 1px solid var(--border); }
-        .ruangan-table,
-        .ruangan-table tbody { display: block; }
-        .ruangan-table thead {
-            position: absolute;
-            width: 1px;
-            height: 1px;
-            overflow: hidden;
-            clip-path: inset(50%);
-        }
-        .ruangan-table tbody tr:not([hidden]) {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 8px;
-            padding: 12px 14px;
-            border-bottom: 1px solid var(--border);
-        }
-        .ruangan-table tbody tr:last-child { border-bottom: 0; }
-        .ruangan-table tbody :is(th, td) { padding: 0; border: 0; }
-        .ruangan-table .ruangan-name { flex: 0 0 100%; min-width: 0; }
-        .ruangan-table tbody td:last-child { margin-inline-start: auto; }
-    }
-</style>
+<link rel="stylesheet" href="<?= base_url('css/directory.css') ?>">
 <?= $this->endSection() ?>
 
 <?= $this->section('content') ?>
-<?php $isAdmin = (bool) session()->get('is_admin'); ?>
+<?php $createError = old('nama_ruangan', null, false) !== null ? session()->getFlashdata('error') : null; ?>
 
 <div class="page-header">
     <div>
-        <h2 class="page-title">
-            <i class="fas fa-door-open" aria-hidden="true"></i>
-            Data Ruangan
-        </h2>
-        <p class="page-subtitle">Kelola ruangan dan jadwalnya.</p>
+        <h1 class="page-title">Ruangan</h1>
+        <p class="page-subtitle">Pilih Agenda untuk melihat jadwal setiap ruangan.</p>
     </div>
     <?php if ($isAdmin): ?>
         <div class="page-actions">
-            <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addRuanganModal">
-                <i class="fas fa-plus" aria-hidden="true"></i> Tambah Ruangan
+            <button type="button" class="btn btn-primary" data-directory-dialog="addRuanganModal" aria-haspopup="dialog">
+                <i class="fas fa-plus" aria-hidden="true"></i> Tambah ruangan
             </button>
         </div>
     <?php endif; ?>
 </div>
 
-<div class="card ruangan-list">
     <?php if (empty($ruangan)): ?>
-        <div class="empty-state">
+        <div class="card empty-state">
             <div class="empty-state-icon"><i class="fas fa-building" aria-hidden="true"></i></div>
             <p class="empty-state-title">Belum ada data ruangan</p>
             <?php if ($isAdmin): ?>
@@ -76,7 +30,7 @@
             <?php endif; ?>
         </div>
     <?php else: ?>
-        <div class="card-section ruangan-filters">
+        <div class="directory-filters">
             <div class="field">
                 <label class="visually-hidden" for="searchRuangan">Cari ruangan</label>
                 <input type="search" id="searchRuangan" class="input" placeholder="Cari nama ruangan..." enterkeyhint="search">
@@ -88,13 +42,15 @@
                 <button type="button" class="chip" data-filter-type="Hybrid" aria-pressed="false">Hybrid</button>
             </div>
         </div>
-        <table class="table-modern ruangan-table" id="ruanganTable" role="table" aria-label="Daftar ruangan">
+    <div class="card directory-list">
+        <table class="table-modern" id="ruanganTable" role="table" aria-label="Daftar ruangan">
             <thead role="rowgroup">
                 <tr role="row">
                     <th scope="col" role="columnheader">Nama ruangan</th>
                     <th scope="col" role="columnheader">Tipe</th>
                     <th scope="col" role="columnheader">Status</th>
-                    <th scope="col" role="columnheader">Aksi</th>
+                    <th scope="col" role="columnheader">Jadwal</th>
+                    <?php if ($isAdmin): ?><th scope="col" role="columnheader">Aksi</th><?php endif; ?>
                 </tr>
             </thead>
             <tbody role="rowgroup">
@@ -110,88 +66,89 @@
                             </span>
                         </td>
                         <td role="cell">
-                            <div class="row-actions">
-                                <a href="<?= base_url('ruangan/' . $r['id'] . '/meetings') ?>" class="btn btn-secondary btn-sm"
-                                   aria-label="Agenda <?= esc($r['nama_ruangan'], 'attr') ?>">
-                                    <i class="fas fa-calendar-alt" aria-hidden="true"></i> Agenda
-                                </a>
-                                <?php if ($isAdmin): ?>
-                                    <div class="kebab" data-kebab>
-                                        <button type="button" class="kebab-btn" aria-haspopup="menu" aria-expanded="false"
-                                                aria-label="Aksi untuk <?= esc($r['nama_ruangan'], 'attr') ?>">
-                                            <i class="fas fa-ellipsis-vertical" aria-hidden="true"></i>
-                                        </button>
-                                        <div class="kebab-menu" role="menu">
-                                            <a href="<?= base_url('ruangan/edit/' . $r['id']) ?>" role="menuitem">
-                                                <i class="fas fa-pen" aria-hidden="true"></i> Edit
-                                            </a>
-                                            <button type="button" data-delete-form="<?= esc($r['id'], 'attr') ?>" role="menuitem" class="danger">
-                                                <i class="fas fa-trash-alt" aria-hidden="true"></i> Hapus
-                                            </button>
-                                        </div>
-                                    </div>
-                                    <form action="<?= base_url('ruangan/delete/' . $r['id']) ?>" method="POST" id="deleteForm-<?= esc($r['id']) ?>" hidden>
-                                        <?= csrf_field() ?>
-                                    </form>
-                                <?php endif; ?>
-                            </div>
+                            <a href="<?= base_url('ruangan/' . $r['id'] . '/meetings') ?>" class="btn btn-secondary"
+                               aria-label="Agenda <?= esc($r['nama_ruangan'], 'attr') ?>">Agenda</a>
                         </td>
+                        <?php if ($isAdmin): ?>
+                            <td role="cell">
+                                <div class="row-actions">
+                                    <a href="<?= base_url('ruangan/edit/' . $r['id']) ?>" class="btn btn-ghost" aria-label="Edit <?= esc($r['nama_ruangan'], 'attr') ?>">Edit</a>
+                                    <button type="button" class="btn btn-ghost" data-directory-dialog="deleteRuangan" aria-haspopup="dialog"
+                                            data-action="<?= base_url('ruangan/delete/' . $r['id']) ?>" data-remove="<?= esc($r['nama_ruangan'], 'attr') ?>"
+                                            aria-label="Hapus <?= esc($r['nama_ruangan'], 'attr') ?>">Hapus</button>
+                                </div>
+                            </td>
+                        <?php endif; ?>
                     </tr>
                 <?php endforeach; ?>
             </tbody>
         </table>
         <div id="ruanganNoMatches" class="empty-state" role="status"></div>
-    <?php endif; ?>
-</div>
-
-<!-- Add Ruangan Modal -->
-<div class="modal fade" id="addRuanganModal" tabindex="-1" aria-hidden="true" aria-labelledby="addRuanganTitle">
-    <div class="modal-dialog">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="addRuanganTitle">Tambah Ruangan</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
-            <form action="<?= base_url('ruangan/create') ?>" method="POST" class="js-validated" novalidate>
-                <div class="modal-body">
-                    <?= csrf_field() ?>
-                    <div class="stack">
-                        <div class="field">
-                            <label class="field-label" for="add_nama_ruangan">Nama ruangan</label>
-                            <?php $oldName = old('nama_ruangan', '', false); ?>
-                            <input class="input" type="text" id="add_nama_ruangan" name="nama_ruangan" required
-                                   value="<?= esc(is_string($oldName) ? $oldName : '', 'attr') ?>"
-                                   minlength="3" maxlength="100"
-                                   data-rule-label="Nama ruangan"
-                                   data-rule-min="3" data-rule-max="100">
-                        </div>
-                        <div class="field">
-                            <label class="field-label" for="add_tipe">Tipe</label>
-                            <select class="input" id="add_tipe" name="tipe" required>
-                                <?php $oldType = old('tipe', 'Offline'); ?>
-                                <option value="Offline" <?= $oldType === 'Offline' ? 'selected' : '' ?>>Offline</option>
-                                <option value="Online" <?= $oldType === 'Online' ? 'selected' : '' ?>>Online</option>
-                                <option value="Hybrid" <?= $oldType === 'Hybrid' ? 'selected' : '' ?>>Hybrid</option>
-                            </select>
-                        </div>
-                        <div class="field">
-                            <label class="field-label" for="add_status">Status</label>
-                            <select class="input" id="add_status" name="is_active" required>
-                                <?php $oldActive = bool_val(old('is_active', true)); ?>
-                                <option value="1" <?= $oldActive ? 'selected' : '' ?>>Aktif</option>
-                                <option value="0" <?= $oldActive ? '' : 'selected' ?>>Nonaktif</option>
-                            </select>
-                        </div>
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Batal</button>
-                    <button type="submit" class="btn btn-primary"><i class="fas fa-floppy-disk" aria-hidden="true"></i> Simpan</button>
-                </div>
-            </form>
-        </div>
     </div>
-</div>
+    <?php endif; ?>
+
+<?php if ($isAdmin): ?>
+<dialog class="directory-dialog" id="addRuanganModal" aria-labelledby="addRuanganTitle" <?= $createError ? 'data-reopen' : '' ?>>
+    <div class="modal-header">
+        <h2 class="modal-title" id="addRuanganTitle">Tambah ruangan</h2>
+        <button type="button" class="btn-close" data-directory-close aria-label="Tutup"></button>
+    </div>
+    <form action="<?= base_url('ruangan/create') ?>" method="post">
+        <div class="modal-body">
+            <?= csrf_field() ?>
+            <?php if ($createError): ?><p role="alert"><?= esc($createError) ?></p><?php endif; ?>
+            <div class="form-grid">
+                <div class="field col-span-2">
+                    <label class="field-label" for="add_nama_ruangan">Nama ruangan</label>
+                    <?php $oldName = old('nama_ruangan', '', false); ?>
+                    <input class="input" type="text" id="add_nama_ruangan" name="nama_ruangan" required
+                           value="<?= esc(is_string($oldName) ? $oldName : '', 'attr') ?>"
+                           placeholder="Masukkan nama ruangan" minlength="3" maxlength="100">
+                </div>
+                <div class="field">
+                    <label class="field-label" for="add_tipe">Tipe</label>
+                    <select class="input" id="add_tipe" name="tipe" required>
+                        <?php $oldType = old('tipe', 'Offline'); ?>
+                        <?php foreach (['Offline', 'Online', 'Hybrid'] as $type): ?>
+                            <option <?= $oldType === $type ? 'selected' : '' ?>><?= $type ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="field">
+                    <label class="field-label" for="add_status">Status</label>
+                    <select class="input" id="add_status" name="is_active" required>
+                        <?php $oldActive = bool_val(old('is_active', true)); ?>
+                        <option value="1" <?= $oldActive ? 'selected' : '' ?>>Aktif</option>
+                        <option value="0" <?= $oldActive ? '' : 'selected' ?>>Nonaktif</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-directory-close>Batal</button>
+            <button type="submit" class="btn btn-primary">Simpan</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog class="directory-dialog" id="deleteRuangan" aria-labelledby="deleteTitle" aria-describedby="deleteDescription">
+    <div class="modal-header">
+        <h2 class="modal-title" id="deleteTitle">Hapus ruangan?</h2>
+        <button type="button" class="btn-close" data-directory-close aria-label="Tutup"></button>
+    </div>
+    <form method="post">
+        <?= csrf_field() ?>
+        <div class="modal-body" id="deleteDescription">
+            <strong data-record></strong>
+            <p>Ruangan ini akan dihapus. Tindakan ini tidak dapat dibatalkan.</p>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" data-directory-close autofocus>Batal</button>
+            <button type="submit" class="btn btn-primary remove-submit">Hapus</button>
+        </div>
+    </form>
+</dialog>
+<?php endif; ?>
 
 <div class="toast-container">
     <?php if (session()->getFlashdata('success')): ?>
@@ -201,7 +158,7 @@
             <button class="toast-close" type="button" aria-label="Tutup notifikasi"><i class="fas fa-times" aria-hidden="true"></i></button>
         </div>
     <?php endif; ?>
-    <?php if (session()->getFlashdata('error')): ?>
+    <?php if (!$createError && session()->getFlashdata('error')): ?>
         <div class="toast-notification toast-error" id="flashToast" role="alert">
             <i class="fas fa-circle-exclamation" aria-hidden="true"></i>
             <span><?= esc(session()->getFlashdata('error')) ?></span>
@@ -212,6 +169,7 @@
 <?= $this->endSection() ?>
 
 <?= $this->section('scripts') ?>
+<script src="<?= base_url('js/directory.js') ?>" defer></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     var table = document.getElementById('ruanganTable');
@@ -249,15 +207,6 @@ document.addEventListener('DOMContentLoaded', function() {
             });
         });
     }
-
-    document.addEventListener('click', function(e) {
-        var del = e.target.closest('[data-delete-form]');
-        if (!del) return;
-        var id = del.getAttribute('data-delete-form');
-        var form = document.getElementById('deleteForm-' + id);
-        if (!form) return;
-        if (confirm('Hapus ruangan ini? Tindakan tidak dapat dibatalkan.')) form.submit();
-    });
 
     var toast = document.getElementById('flashToast');
     if (toast) {

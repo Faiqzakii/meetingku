@@ -1,0 +1,78 @@
+.page-header:has([data-directory-dialog]) { margin-bottom: clamp(22px, 3vw, 40px); }
+.directory-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 24px;
+    margin: 0 0 32px;
+}
+.directory-filters .field { flex: 1 1 20rem; max-width: 394px; min-width: 0; }
+.directory-filters input[type=search] { background: white; }
+.directory-filters .chip-row { flex-wrap: wrap; }
+.directory-list { container-type: inline-size; }
+.directory-list .table-modern { min-width: 0; }
+.directory-list .table-modern thead th { height: 52px; }
+.directory-list .table-modern tbody :is(th, td) { height: 82px; overflow-wrap: anywhere; }
+.directory-list .table-modern tbody th { font-weight: 600; text-align: left; }
+.directory-list .table-modern tr > :last-child:not(:only-child) { text-align: end; }
+.directory-list .table-modern tr > :first-child { width: 35%; }
+.directory-list .table-modern .row-actions { justify-content: end; }
+.directory-list .empty-state:empty { padding: 0; }
+.directory-list [data-remove] { color: #b42318; }
+.directory-list .tabular-nums { white-space: nowrap; color: var(--body); }
+@container (max-width: 46rem) {
+    .directory-list .table-modern, .directory-list tbody { display: block; }
+    .directory-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .directory-list tbody tr:not([hidden]) {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 12px;
+        padding: 16px;
+        border-bottom: 1px solid var(--border);
+    }
+    .directory-list tbody tr:last-child { border-bottom: 0; }
+    .directory-list .table-modern tbody :is(th, td) { height: auto; padding: 0; border: 0; }
+    .directory-list .table-modern tr > :first-child { width: 100%; }
+    .directory-list .table-modern .row-actions { justify-content: start; }
+    .directory-list .tabular-nums { white-space: normal; }
+    .directory-list td:last-child { margin-inline-start: auto; }
+}
+.directory-dialog {
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-lg);
+    width: min(600px, 100% - 32px);
+    max-height: calc(100dvh - 32px);
+    overscroll-behavior: contain;
+    color: var(--ink);
+}
+.directory-dialog::backdrop { background: rgb(21 35 55 / 52%); }
+body:has(.directory-dialog[open]) { overflow: hidden; }
+.directory-dialog .modal-header, .directory-dialog .modal-footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    padding: 20px clamp(16px, 4vw, 28px) !important;
+}
+.directory-dialog .modal-header .modal-title, .directory-dialog .modal-body p { margin: 0; }
+.directory-dialog .modal-header .modal-title { font-size: 1.375rem; }
+.directory-dialog .modal-body { padding: 24px clamp(16px, 4vw, 28px) 32px !important; overflow-wrap: anywhere; color: var(--body); }
+.directory-dialog .btn-close { width: 44px; height: 44px; background: none; color: var(--ink); font-size: 22px; }
+.directory-dialog .btn-close::before { content: '×'; }
+.directory-password { position: relative; }
+.directory-password .input { padding-right: 52px; }
+.directory-password button { position: absolute; right: 1px; top: 1px; width: 44px; }
+.directory-dialog .form-grid { gap: 24px 20px; }
+.directory-dialog .modal-footer .btn { min-width: min(28vw, 152px); }
+.directory-dialog [data-record] { display: block; color: var(--ink); font-size: 1.25rem; margin-bottom: 20px; }
+.directory-dialog .remove-submit { --button-primary: #b42318; --button-primary-hover: #941d15; --button-primary-active: #791a13; }
+.directory-dialog .file-picker { display: grid; gap: 10px; justify-items: center; border: 1.5px dashed var(--border-strong); border-radius: var(--radius-md); padding: 24px 12px; text-align: center; margin-top: 24px; }
+.directory-dialog .file-picker input { width: 100%; max-width: 320px; min-width: 0; }
+.directory-dialog .file-picker input::file-selector-button { padding: 10px; border: 1px solid var(--border-strong); background: var(--canvas-soft); color: var(--ink); border-radius: var(--radius-sm); cursor: pointer; }
+@media (max-width: 640px) {
+    .directory-filters { margin-bottom: 18px; }
+    .directory-filters .field { max-width: none; }
+    .directory-dialog .form-grid { gap: 16px; }
+}
