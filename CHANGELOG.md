@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Require a working emergency administrator and an exact, unique 18-digit NIP for manual linking. Administrators can verify and replace a retired Menara ID without losing the account or meeting history. Replacement revokes sessions, cancels pending personal messages and suspends admin access pending separate approval.
-- Reconcile missing employee statuses before replacing an existing Menara directory. Protect emergency access and active SSO or automation settings during employee imports. See [recovery](README.md#jadwal-dan-pemulihan-data) and [import prerequisites](README.md#import-data-mysql-ke-postgresql).
+- Reconcile omitted status, NIP, name and unit before provisioning from Menara snapshots. Selecting a unit named `*` or `all` no longer risks approving directory-wide creation. See [snapshot recovery](README.md#jadwal-dan-pemulihan-data).
+- Recheck the caller's session and permissions inside meeting transactions. If access changes during Zoom creation, review the operation with `zoom:reconcile` before retrying.
+- Use the meeting owner as the original creator when a legacy dump omits `created_by` and the target has that column. Preserve explicit values, including `NULL`. Protect emergency access and active SSO or automation settings during employee imports. See [import prerequisites](README.md#import-data-mysql-ke-postgresql).
 - Restrict Zoom host links to the booking owner and administrators, rotate unexpired host tokens, and prevent shared Zoom sessions from being changed or deleted by one booking.
 - Remove legacy session archives, dumps, and logs from the release. Upgrade CodeIgniter, PhpSpreadsheet, and PHPUnit and require PHP 8.2.
 - Commit one WhatsApp claim before sending, quarantine uncertain outcomes for reconciliation, and make daily summary catch-up atomic and idempotent.

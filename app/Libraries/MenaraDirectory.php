@@ -48,35 +48,41 @@ final class MenaraDirectory
 
     private function reconcileSnapshot(callable $fetch, ?string $previous, bool $scheduled, array &$records): array
     {
-        $partial = [];
+        // Keep the original omissions across pages: later changes win, even when the value is null.
+        $fields = ['status' => true, 'nip' => true, 'nama' => true, 'unit_code' => true];
+        $missing = [];
         foreach ($records as $id => $record) {
-            if (!$record['deleted'] && !array_key_exists('status', $record)) {
-                $partial[$id] = true;
+            if ($record['deleted']) {
+                continue;
+            }
+            $omitted = array_diff_key($fields, $record);
+            if (isset($omitted['status'])) {
+                // A live snapshot with an explicit status takes precedence over a historical delete.
+                $omitted['deleted'] = true;
+            }
+            if ($omitted) {
+                $missing[$id] = $omitted;
             }
         }
         if ($previous === null) {
-            if ($partial && $this->db->table('menara_pegawai')->select('menara_id')->get(1)->getRowArray() !== null) {
-                throw new RuntimeException('Snapshot tanpa cursor sebelumnya memerlukan status pegawai lengkap.');
+            if ($missing && $this->db->table('menara_pegawai')->select('menara_id')->get(1)->getRowArray() !== null) {
+                throw new RuntimeException('Snapshot tanpa cursor sebelumnya memerlukan status, NIP, nama dan unit lengkap.');
             }
             return [];
         }
-        if (!$scheduled && !$partial) {
+        if (!$scheduled && !$missing) {
             return [];
         }
 
-        // History can extend past the snapshot. Never replace an explicit status or advance to a changes cursor.
+        // History can extend past the snapshot. Never advance to a changes cursor here.
         $departures = [];
         foreach (MenaraPages::changes($fetch, $previous) as [, $changes, , $exits]) {
             $departures += $exits;
             foreach ($changes as $id => $change) {
-                if (!isset($partial[$id])) {
-                    continue;
-                }
-                if (array_key_exists('status', $change)) {
-                    $records[$id]['status'] = $change['status'];
-                }
-                if (isset($change['deleted'])) {
-                    $records[$id]['deleted'] = $change['deleted'];
+                if (isset($missing[$id])) {
+                    foreach (array_intersect_key($change, $missing[$id]) as $field => $value) {
+                        $records[$id][$field] = $value;
+                    }
                 }
             }
         }

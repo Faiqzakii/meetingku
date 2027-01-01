@@ -111,7 +111,7 @@ final class MenaraTest extends CIUnitTestCase
         $first = ['snapshotCursor' => 'new', 'hasMore' => true, 'nextAfterId' => 'x', 'data' => [['id' => 'b']]];
         foreach ([
             [$this->snapshot('new', [])],
-            [$this->snapshot('new', [['id' => 'b']])],
+            [$this->snapshot('new', [$this->employee('b')])],
             [$first],
             [$first, $this->snapshot('changed', [['id' => 'a']])],
             [$first, ['hasMore' => false, 'snapshotCursor' => null, 'data' => [['id' => 'a']]]],
@@ -134,7 +134,9 @@ final class MenaraTest extends CIUnitTestCase
             'data' => [['action' => 'DELETE', 'pegawai' => ['id' => 'a']]]]);
         $this->directory->sync(fn () => $this->changes('v2b', 'AKTIF'));
         $this->assertSame(1, $this->row('menara_pegawai')['deleted']);
-        $this->directory->sync(fn () => $this->snapshot('v3', [['id' => 'a', 'status' => null]]), true);
+        $this->directory->sync(fn ($path) => $path === 'snapshot'
+            ? $this->snapshot('v3', [['id' => 'a', 'status' => null]])
+            : ['nextCursor' => 'v3', 'hasMore' => false, 'data' => []], snapshot: true);
         $employee = $this->row('menara_pegawai');
         $this->assertSame(self::NIP, $employee['nip']);
         $this->assertSame(0, $employee['deleted']);
@@ -162,7 +164,8 @@ final class MenaraTest extends CIUnitTestCase
             'menara_id' => 'linked', 'terima_notif_zoom' => 1,
         ]);
         $rows = [
-            ['id' => 'linked', 'nip' => '000000000000000010', 'namaLengkap' => 'Nama Resmi', 'status' => 'AKTIF', 'is_admin' => false],
+            ['id' => 'linked', 'nip' => '000000000000000010', 'namaLengkap' => 'Nama Resmi', 'status' => 'AKTIF',
+                'unitKerja' => null, 'is_admin' => false],
             ['id' => 'new', 'nip' => '000000000000000009', 'namaLengkap' => 'Pegawai Baru', 'status' => 'CUTI',
                 'unitKerja' => ['code' => 'A'], 'is_admin' => true, 'nomorHp' => '62888888888'],
             ['id' => 'other', 'nip' => '000000000000000011', 'namaLengkap' => 'Di Luar', 'status' => 'AKTIF',
@@ -214,6 +217,96 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame(['linked', 'taken'], array_column(
             $this->db->table('menara_conflicts')->orderBy('menara_id')->get()->getResultArray(), 'menara_id'));
         $this->assertSame('v2', $this->directory->state()['cursor']);
+    }
+
+    public function testDailySnapshotReplaysLatestSparseIdentityAndUnitBeforeProvisioningAndLinking(): void
+    {
+        $this->db->table('sso_settings')->update(['auto_create' => 1, 'emergency_pegawai_id' => 7, 'provision_unit' => 'A']);
+        $this->db->table('pegawai')->insert(['id' => 8, 'nip' => '000000000000000008', 'username' => 'lama']);
+        $this->directory->sync(fn () => $this->snapshot('old', [
+            ['id' => 'move', 'nip' => '000000000000000008', 'namaLengkap' => 'Lama', 'status' => 'PINDAH',
+                'unitKerja' => ['code' => 'A']],
+            ['id' => 'stay', 'nip' => '000000000000000010', 'status' => 'PINDAH', 'unitKerja' => ['code' => 'A']],
+        ]));
+        $this->directory->sync(fn ($path, $query) => $path === 'snapshot'
+            ? $this->snapshot('daily', [['id' => 'move', 'status' => 'AKTIF'], ['id' => 'stay']])
+            : match ($query['since']) {
+                'old' => ['nextCursor' => 'mid', 'hasMore' => true, 'data' => [
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'move', 'nip' => '000000000000000009', 'unitKerja' => ['code' => 'C']]],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'stay', 'status' => 'CUTI', 'namaLengkap' => 'Pertama']],
+                ]],
+                'mid' => ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'move', 'unitKerja' => ['code' => 'B']]],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'stay', 'namaLengkap' => 'Terakhir']],
+                ]],
+            }, snapshot: true, scheduled: true);
+
+        $this->assertSame('daily', $this->directory->state()['cursor']);
+        $move = $this->row('menara_pegawai', ['menara_id' => 'move']);
+        $this->assertSame('B', $move['unit_code']);
+        $this->assertSame('000000000000000009', $move['nip']);
+        $this->assertSame('Lama', $move['nama']);
+        $this->assertSame(0, $this->db->table('pegawai')->where('menara_id', 'move')->countAllResults());
+        $this->assertSame('Terakhir', $this->row('pegawai', ['menara_id' => 'stay'])['nama']);
+        $this->assertSame(0, $this->directory->link(true));
+        $this->assertNull($this->row('pegawai', ['id' => 8])['menara_id']);
+    }
+
+    public function testManualSnapshotWithCompleteStatusReplaysMissingFieldsButPreservesExplicitValuesAndNulls(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [
+            ['unitKerja' => ['code' => 'A']] + $this->employee('clear'), ['id' => 'unknown'],
+        ]));
+        $this->assertNull($this->row('menara_pegawai', ['menara_id' => 'unknown'])['status']);
+        $this->directory->sync(fn ($path) => $path === 'snapshot' ? $this->snapshot('manual', [
+            ['id' => 'clear', 'status' => 'AKTIF', 'unitKerja' => []],
+            ['id' => 'unknown', 'status' => 'CUTI', 'unitKerja' => null, 'nip' => null, 'namaLengkap' => null],
+            ['id' => 'new', 'status' => 'AKTIF', 'unitKerja' => ['code' => null]],
+            ['unitKerja' => ['code' => 'B']] + $this->employee('fixed'),
+            ['id' => 'deleted', 'deleted' => true],
+        ]) : ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+            ['action' => 'UPDATE', 'pegawai' => ['id' => 'clear', 'nip' => null, 'namaLengkap' => null, 'unitKerja' => null]],
+            ['action' => 'UPDATE', 'pegawai' => ['unitKerja' => ['code' => 'A']] + $this->employee('unknown')],
+            ['action' => 'CREATE', 'pegawai' => ['id' => 'new', 'unitKerja' => ['code' => 'A'], 'namaLengkap' => 'Baru']],
+            ['action' => 'UPDATE', 'pegawai' => ['id' => 'fixed', 'nip' => null, 'namaLengkap' => null, 'unitKerja' => null]],
+            ['action' => 'UPDATE', 'pegawai' => ['id' => 'deleted', 'deleted' => false]],
+        ]], snapshot: true);
+        foreach (['unknown', 'clear'] as $id) {
+            $row = $this->row('menara_pegawai', ['menara_id' => $id]);
+            $this->assertNull($row['nip']);
+            $this->assertNull($row['nama']);
+            $this->assertNull($row['unit_code']);
+        }
+        $new = $this->row('menara_pegawai', ['menara_id' => 'new']);
+        $this->assertNull($new['unit_code']);
+        $this->assertSame('Baru', $new['nama']);
+        $fixed = $this->row('menara_pegawai', ['menara_id' => 'fixed']);
+        $this->assertSame('B', $fixed['unit_code']);
+        $this->assertSame('Nama', $fixed['nama']);
+        $this->assertSame(self::NIP, $fixed['nip']);
+        $this->assertSame(1, $this->row('menara_pegawai', ['menara_id' => 'deleted'])['deleted']);
+        $this->assertSame('manual', $this->directory->state()['cursor']);
+    }
+
+    public function testUnitOnlyOmissionCannotSkipFailedHistoryEvenWithoutPreviousUnit(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a')]));
+        $before = $this->row('menara_pegawai');
+        $state = $this->directory->state();
+        $row = $this->employee('a');
+        unset($row['unitKerja']);
+        $snapshot = $this->snapshot('new', [$row]);
+        $this->reject(fn ($path, $query) => $path === 'snapshot' ? $snapshot : match ($query['since']) {
+            'old' => ['nextCursor' => 'middle', 'hasMore' => true, 'data' => [
+                ['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'unitKerja' => ['code' => 'A']]],
+            ]],
+            'middle' => throw new RuntimeException('Invalid cursor'),
+        }, true);
+        $this->assertSame($state, $this->directory->state());
+        $this->assertSame($before, $this->row('menara_pegawai'));
+        $this->db->table('menara_sync')->update(['cursor' => null]);
+        $this->reject(fn () => $snapshot);
+        $this->assertNull($this->directory->state()['cursor']);
     }
 
     public function testManualSnapshotResolvesOmittedStatusAcrossSparsePagesAndKeepsExplicitDenials(): void
@@ -491,7 +584,7 @@ final class MenaraTest extends CIUnitTestCase
     {
         $this->directory->sync(fn () => $this->snapshot('v1', [$this->employee('a')]));
         $this->reject(function () {
-            $this->directory->sync(fn () => $this->snapshot('v1', [['id' => 'a', 'status' => 'PINDAH']]), true);
+            $this->directory->sync(fn () => $this->snapshot('v1', [['status' => 'PINDAH'] + $this->employee('a')]), true);
             return $this->snapshot('stale', [$this->employee('a')]);
         }, true);
         $this->assertSame('PINDAH', $this->row('menara_pegawai')['status']);
@@ -571,7 +664,8 @@ final class MenaraTest extends CIUnitTestCase
     {
         $this->db->table('pegawai')->insert(['id' => 8, 'nip' => '000000000000000008', 'is_admin' => 1]);
         $this->db->table('sso_settings')->where('id', 1)->update(['emergency_pegawai_id' => 8]);
-        $load = fn () => $this->snapshot('v1', [$this->employee('A'), $this->employee('B'), ['id' => 'C', 'status' => 'CUTI']]);
+        $load = fn () => $this->snapshot('v1', [$this->employee('A'), $this->employee('B'),
+            ['id' => 'C', 'status' => 'CUTI', 'nip' => null, 'namaLengkap' => null, 'unitKerja' => null]]);
         $this->directory->sync($load);
         $this->assertSame('CUTI', $this->row('menara_pegawai', ['menara_id' => 'C'])['status']);
         $count = $this->db->table('menara_conflicts')->countAllResults();
@@ -596,7 +690,7 @@ final class MenaraTest extends CIUnitTestCase
 
     private function employee(string $id): array
     {
-        return ['id' => $id, 'nip' => self::NIP, 'namaLengkap' => 'Nama', 'status' => 'AKTIF'];
+        return ['id' => $id, 'nip' => self::NIP, 'namaLengkap' => 'Nama', 'status' => 'AKTIF', 'unitKerja' => null];
     }
 
     private function snapshot(string $cursor, array $data): array

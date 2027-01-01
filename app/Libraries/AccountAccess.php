@@ -182,14 +182,19 @@ final readonly class AccountAccess
         session()->set(self::profile($employee));
     }
 
-    /** Call after taking the settings lock so a concurrent revocation cannot race the write. */
     public function lockedAdmin(array $settings, int $actor): bool
+    {
+        return $this->lockedSession($settings, $actor, requireAdmin: true);
+    }
+
+    /** Call after taking the settings lock so a concurrent revocation cannot race the write. */
+    public function lockedSession(array $settings, int $actor, bool $requireAdmin = false): bool
     {
         if (!session('logged_in') || $actor !== (int) session('pegawai_id')) {
             return false;
         }
         $employee = $this->sessionEmployee($settings);
-        return $employee !== null && self::admin($employee);
+        return $employee !== null && (!$requireAdmin || self::admin($employee));
     }
 
     private function sessionEmployee(?array $lockedSettings = null): ?array

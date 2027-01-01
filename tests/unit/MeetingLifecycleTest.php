@@ -1,14 +1,21 @@
 <?php
 
 use App\Controllers\MeetingController;
+use App\Database\Migrations\CreateZoomOperations;
+use App\Libraries\AccountAccess;
 use App\Libraries\MeetingNotice;
+use App\Libraries\ZoomLibrary;
 use App\Models\MeetingModel;
 use App\Models\WaMessageQueueModel;
 use CodeIgniter\Config\Factories;
+use CodeIgniter\Database\SQLite3\Forge;
 use CodeIgniter\Test\CIUnitTestCase;
 use Config\Database;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+
+require_once APPPATH . 'Database/Migrations/2026-12-09-000003_CreateZoomOperations.php';
 
 /** @internal */
 #[RunTestsInSeparateProcesses]
@@ -56,6 +63,201 @@ final class MeetingLifecycleTest extends CIUnitTestCase
             SQL);
         $this->bookings = new MeetingModel($this->db);
         $this->queue = new WaMessageQueueModel($this->db);
+        session()->set([
+            'logged_in' => true, 'is_admin' => true, 'pegawai_id' => 1, 'auth_method' => 'local',
+            'access_version' => 0, 'password_fingerprint' => hash('sha256', 'hash'),
+        ]);
+    }
+
+    public static function revokedActions(): iterable
+    {
+        yield 'demoted before edit' => ['update', ['is_admin' => 0]];
+        yield 'suspended before approval' => ['updateStatus', ['admin_suspended' => 1], 'approved'];
+        yield 'session revoked before approval' => ['updateStatus', ['access_version' => 1], 'approved'];
+        yield 'deactivated before rejection' => ['updateStatus', ['is_active' => 0], 'rejected'];
+        yield 'suspended before cancellation' => ['updateStatus', ['admin_suspended' => 1], 'cancelled'];
+        yield 'demoted before reopening' => ['updateStatus', ['is_admin' => 0], 'pending'];
+        yield 'password reset before deletion' => ['delete', ['password' => 'new-hash']];
+        yield 'revoked before manual Zoom' => ['updateManualZoomJoin', ['access_version' => 1]];
+    }
+
+    #[DataProvider('revokedActions')]
+    public function testStaleAdminCannotChangeAnotherOwnersBookingOrNotices(string $action, array $change, ?string $status = null): void
+    {
+        $start = new DateTimeImmutable('+4 days noon');
+        $id = $this->otherBooking($start, $status === 'approved' ? 'pending' : 'approved');
+        $this->db->table('meeting')->where('id', $id)->update([
+            'zoom_meeting_id' => '11111111111', 'zoom_join_url' => 'https://zoom.us/j/11111111111', 'start_token' => 'original',
+        ]);
+        $before = $this->bookings->find($id);
+        $this->queue->insert([
+            'to_number' => MeetingNotice::groupId(), 'meta_kind' => 'new_meeting', 'meta_meeting_id' => $id,
+            'message' => 'Jadwal awal', 'status' => 'pending', 'attempts' => 0,
+        ]);
+        $notices = $this->queue->findAll();
+        $payload = $this->editPayload($before, $start, 'Perubahan ditolak');
+        $payload['status'] = $status;
+        $payload['zoom_join_url'] = 'https://zoom.us/j/22222222222';
+
+        (new AccountAccess($this->db))->refresh();
+        $this->assertTrue(session('is_admin'));
+        $this->db->table('pegawai')->where('id', 1)->update($change);
+        $this->action($action, $id, $payload);
+
+        $this->assertSame($before, $this->bookings->find($id));
+        $this->assertSame($notices, $this->queue->findAll());
+        $this->assertNull(session()->getFlashdata('success'));
+    }
+
+    public function testSsoApprovalRequiresCurrentModeBindingExpiryAndDirectoryEligibility(): void
+    {
+        $id = $this->otherBooking(new DateTimeImmutable('+4 days noon'), 'pending');
+        $before = $this->bookings->find($id);
+        $this->db->query("INSERT INTO menara_pegawai (menara_id, status) VALUES ('m-1', 'AKTIF'), ('M-1', 'AKTIF')");
+        $this->db->table('pegawai')->where('id', 1)->update(['menara_id' => 'm-1', 'sso_only' => 1]);
+        $this->db->table('sso_settings')->update(['enabled' => 1, 'emergency_pegawai_id' => null]);
+        $expiry = time() + 3600;
+        $this->assertTrue((new AccountAccess($this->db))->ssoLogin(['sso_menara_id' => 'm-1', 'sso_expires_at' => $expiry]));
+        $payload = ['status' => 'approved', 'booking_version' => MeetingModel::formVersion($before)];
+        $assertDenied = function () use ($id, $before, $payload): void {
+            $this->action('updateStatus', $id, $payload);
+            $this->assertSame($before, $this->bookings->find($id));
+            $this->assertSame([], $this->queue->findAll());
+        };
+
+        $this->db->table('sso_settings')->update(['enabled' => 0]);
+        $assertDenied();
+        $this->db->table('sso_settings')->update(['enabled' => 1]);
+        session()->set('sso_expires_at', 1);
+        $assertDenied();
+        session()->set('sso_expires_at', $expiry);
+        $this->db->table('pegawai')->where('id', 1)->update(['menara_id' => 'M-1']);
+        $assertDenied();
+        $this->db->table('pegawai')->where('id', 1)->update(['menara_id' => 'm-1']);
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-1')->update(['status' => 'PINDAH']);
+        $assertDenied();
+
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-1')->update(['status' => 'AKTIF']);
+        $this->action('updateStatus', $id, $payload);
+        $this->assertSame('approved', $this->bookings->find($id)['status']);
+        $this->assertSame(1, $this->bookings->find($id)['status_changed_by']);
+        $this->assertSame(2, $this->queue->first()['meta_pegawai_id']);
+    }
+
+    public function testRevokedOwnerCannotCreateEditCancelOrDeleteEvenWhenStillEligible(): void
+    {
+        $this->db->table('pegawai')->where('id', 1)->update(['is_admin' => 0]);
+        (new AccountAccess($this->db))->refresh();
+        $this->assertFalse(session('is_admin'));
+        $start = new DateTimeImmutable('+5 days noon');
+        $id = $this->booking($start);
+        $before = $this->bookings->find($id);
+        $payload = $this->editPayload($before, $start, 'Perubahan pemilik');
+        $create = ['form_token' => 'create-token', 'tanggal_mulai' => $start->format('Y-m-d'), 'jam_mulai' => '12:00'] + $payload;
+        $this->db->table('pegawai')->where('id', 1)->update(['access_version' => 1]);
+        $this->action('create', 0, $create);
+        $this->action('update', $id, $payload);
+        $this->action('updateStatus', $id, ['status' => 'cancelled'] + $payload);
+        $this->action('delete', $id, $payload);
+        $this->assertSame([$before], $this->bookings->findAll());
+        $this->assertSame([], $this->queue->findAll());
+
+        session()->set('access_version', 1);
+        $this->action('create', 0, $create);
+        $this->assertSame(1, $this->bookings->where('nama_keg', 'Perubahan pemilik')->first()['created_by']);
+        $this->assertSame('new_meeting', $this->queue->first()['meta_kind']);
+    }
+
+    public function testOrdinaryOwnerCanEditCancelAndDeleteOnlyTheirOwnBookingAndCannotApprove(): void
+    {
+        $start = new DateTimeImmutable('+5 days noon');
+        $other = $this->otherBooking($start, 'pending');
+        $before = $this->bookings->find($other);
+        $id = $this->booking($start);
+        $this->db->table('pegawai')->where('id', 1)->update(['is_admin' => 0]);
+        (new AccountAccess($this->db))->refresh();
+        $this->assertFalse(session('is_admin'));
+        $payload = $this->editPayload($before, $start, 'Tidak diizinkan');
+        $this->action('update', $other, $payload);
+        $this->action('updateStatus', $other, ['status' => 'cancelled'] + $payload);
+        $this->action('delete', $other, $payload);
+        $this->assertSame($before, $this->bookings->find($other));
+
+        $payload = $this->editPayload($this->bookings->find($id), $start, 'Revisi pemilik');
+        $this->action('updateStatus', $id, ['status' => 'approved'] + $payload);
+        $this->assertSame('pending', $this->bookings->find($id)['status']);
+        $this->action('update', $id, $payload);
+        $this->assertSame('Revisi pemilik', $this->bookings->find($id)['nama_keg']);
+        $this->action('updateStatus', $id, ['status' => 'cancelled', 'booking_version' => MeetingModel::formVersion($this->bookings->find($id))]);
+        $this->assertSame('cancelled', $this->bookings->find($id)['status']);
+        $this->action('delete', $id, ['booking_version' => MeetingModel::formVersion($this->bookings->find($id))]);
+        $this->assertNull($this->bookings->find($id));
+        $this->assertSame([], $this->queue->findAll());
+    }
+
+    public function testDemotionRequiresFreshOwnerSessionAndPromotionDoesNotElevateAnInFlightRequest(): void
+    {
+        $start = new DateTimeImmutable('+4 days noon');
+        $id = $this->booking($start);
+        $before = $this->bookings->find($id);
+        $this->db->table('pegawai')->where('id', 1)->update(['is_admin' => 0]);
+        $this->action('delete', $id, ['booking_version' => MeetingModel::formVersion($before)]);
+        $this->assertSame($before, $this->bookings->find($id));
+
+        (new AccountAccess($this->db))->refresh();
+        $this->assertFalse(session('is_admin'));
+        $other = $this->otherBooking($start, 'pending');
+        $otherBefore = $this->bookings->find($other);
+        $this->db->table('pegawai')->where('id', 1)->update(['is_admin' => 1]);
+        $payload = $this->editPayload($otherBefore, $start, 'Revisi admin');
+        $this->action('update', $other, $payload);
+        $this->assertSame($otherBefore, $this->bookings->find($other));
+        (new AccountAccess($this->db))->refresh();
+        $this->action('update', $other, $payload);
+        $this->assertSame('Revisi admin', $this->bookings->find($other)['nama_keg']);
+    }
+
+    public function testAuthorizedAdminCanPersistZoomAndQueueApplicantNotice(): void
+    {
+        (new CreateZoomOperations(new Forge($this->db)))->up();
+        $id = $this->otherBooking(new DateTimeImmutable('+4 days noon'), 'approved');
+        $zoom = $this->createMock(ZoomLibrary::class);
+        $zoom->method('isEnabled')->willReturn(true);
+        $zoom->expects($this->once())->method('createMeetingOutcome')->willReturn(['status' => 'created', 'meeting' => [
+            'id' => '12345678901', 'join_url' => 'https://zoom.us/j/12345678901', 'start_url' => 'https://zoom.us/s/12345678901',
+        ]]);
+        $this->action('sendZoom', $id, ['booking_version' => MeetingModel::formVersion($this->bookings->find($id))], $zoom);
+        $this->assertSame('12345678901', $this->bookings->find($id)['zoom_meeting_id']);
+        $this->assertNotEmpty($this->bookings->find($id)['start_token']);
+        $this->assertSame(['zoom_created'], array_column($this->queue->findAll(), 'meta_kind'));
+        $this->assertSame(0, $this->db->table('zoom_operations')->countAllResults());
+    }
+
+    public function testZoomRejectsStaleAdminBeforeProviderAndRetainsOrphanIfRevokedDuringCreation(): void
+    {
+        (new CreateZoomOperations(new Forge($this->db)))->up();
+        $id = $this->otherBooking(new DateTimeImmutable('+4 days noon'), 'approved');
+        $before = $this->bookings->find($id);
+        $payload = ['booking_version' => MeetingModel::formVersion($before)];
+        $zoom = $this->createMock(ZoomLibrary::class);
+        $zoom->method('isEnabled')->willReturn(true);
+        $zoom->expects($this->once())->method('createMeetingOutcome')->willReturnCallback(function (): array {
+            $this->assertSame(0, $this->db->transDepth);
+            $this->db->table('pegawai')->where('id', 1)->update(['access_version' => 1]);
+            return ['status' => 'created', 'meeting' => [
+                'id' => '12345678901', 'join_url' => 'https://zoom.us/j/12345678901', 'start_url' => 'https://zoom.us/s/12345678901',
+            ]];
+        });
+        $this->db->table('pegawai')->where('id', 1)->update(['admin_suspended' => 1]);
+        $this->action('sendZoom', $id, $payload, $zoom);
+        $this->assertSame(0, $this->db->table('zoom_operations')->countAllResults());
+        $this->assertSame($before, $this->bookings->find($id));
+        $this->db->table('pegawai')->where('id', 1)->update(['admin_suspended' => 0]);
+        $this->action('sendZoom', $id, $payload, $zoom);
+        $this->assertSame($before, $this->bookings->find($id));
+        $this->assertSame([], $this->queue->findAll());
+        $this->assertSame([['action' => 'create', 'meeting_id' => $id, 'zoom_id' => '12345678901']],
+            $this->db->table('zoom_operations')->select('action, meeting_id, zoom_id')->get()->getResultArray());
     }
 
     public function testEditMovesThePendingHMinusTwoNoticeAndRejectsAStaleSecondEdit(): void
@@ -330,6 +532,14 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->assertNull($this->bookings->find($offline)['start_token']);
     }
 
+    private function otherBooking(DateTimeImmutable $start, string $status): int
+    {
+        $this->db->query("INSERT INTO pegawai (id,nama,username,is_admin,is_active,no_hp) VALUES (2,'Pemilik','pemilik',0,1,'62800000222')");
+        $id = $this->booking($start, 1, $status);
+        $this->db->table('meeting')->where('id', $id)->update(['pegawai_id' => 2, 'created_by' => 2]);
+        return $id;
+    }
+
     private function booking(DateTimeImmutable $start, int $room = 1, string $status = 'pending'): int
     {
         return (int) $this->bookings->insert([
@@ -348,14 +558,10 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         ];
     }
 
-    private function action(string $method, int $id, array $payload): void
+    private function action(string $method, int $id, array $payload, ?ZoomLibrary $zoom = null): void
     {
-        session()->set([
-            'logged_in' => true, 'is_admin' => true, 'pegawai_id' => 1,
-            'access_version' => 0, 'password_fingerprint' => hash('sha256', 'hash'),
-            'meeting_form_tokens' => ['edit-token' => 'edit:' . $id],
-        ]);
-        $controller = new MeetingController();
+        session()->set('meeting_form_tokens', ['edit-token' => 'edit:' . $id, 'create-token' => 'create']);
+        $controller = new MeetingController(null, $zoom);
         $request = service('incomingrequest');
         $request->setGlobal('post', $payload);
         $controller->initController($request, service('response'), service('logger'));

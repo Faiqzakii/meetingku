@@ -27,7 +27,7 @@ final class ManagedZoom
     }
 
     /** Call under the booking lock, outside any transaction spanning provider calls. */
-    public function create(array $meeting, Closure $persist): ?array
+    public function create(array $meeting, Closure $authorize, Closure $persist): ?array
     {
         $this->requireCommittedIntent();
 
@@ -38,10 +38,18 @@ final class ManagedZoom
         }
 
         $schedule = $this->schedule($meeting);
-        $intent = $this->record($key, 'create', $meetingId, [
-            'marker' => bin2hex(random_bytes(16)),
-            'last_error' => 'Create outcome unknown. Verify in Zoom before clearing this operation.',
-        ]);
+        $intent = $this->meetings->writeBooking(function () use ($authorize, $key, $meetingId): array|false {
+            if (!$authorize()) {
+                return false;
+            }
+            return $this->record($key, 'create', $meetingId, [
+                'marker' => bin2hex(random_bytes(16)),
+                'last_error' => 'Create outcome unknown. Verify in Zoom before clearing this operation.',
+            ]);
+        });
+        if ($intent === false) {
+            return null;
+        }
         $outcome = $this->zoom->createMeetingOutcome(
             $schedule['topic'],
             $schedule['start_time'],
@@ -72,7 +80,9 @@ final class ManagedZoom
         if (isset($meeting['start_token'])) {
             $fields['start_token'] = $meeting['start_token'];
         }
-        $saved = $this->meetings->withZoomLocks($meetingId, [$remote['id']], fn (): bool => $persist($fields));
+        // Revocation during the provider call must leave the recorded Zoom ID for reconciliation.
+        $saved = $this->meetings->withZoomLocks($meetingId, [$remote['id']], fn (): bool =>
+            $this->meetings->writeBooking(fn (): bool => $authorize() && $persist($fields)));
         if (!$saved) {
             return null;
         }

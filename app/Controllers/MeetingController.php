@@ -24,12 +24,12 @@ class MeetingController extends Controller
     private ManagedZoom $managedZoom;
     private AccountAccess $accountAccess;
 
-    public function __construct(?AccountAccess $accountAccess = null)
+    public function __construct(?AccountAccess $accountAccess = null, ?ZoomLibrary $zoomLibrary = null)
     {
         $this->meetingModel = new MeetingModel();
         $this->ruanganModel = new RuanganModel();
         $this->pegawaiModel = new PegawaiModel();
-        $this->zoomLibrary  = new ZoomLibrary();
+        $this->zoomLibrary = $zoomLibrary ?? new ZoomLibrary();
         $this->managedZoom = new ManagedZoom(null, $this->zoomLibrary);
         $this->accountAccess = $accountAccess ?? new AccountAccess(db_connect());
     }
@@ -39,18 +39,28 @@ class MeetingController extends Controller
         return session()->get('is_admin') === true;
     }
 
-    private function ownerMayUseApp(int $id, bool $lock = false): bool
+    private function ownerMayUseApp(int $id): bool
     {
-        $settings = $this->accountAccess->settings($lock);
-        return AccountAccess::canUseApp($this->accountAccess->employee($id, $lock), $settings);
+        $settings = $this->accountAccess->settings();
+        return AccountAccess::canUseApp($this->accountAccess->employee($id), $settings);
     }
 
     private function ownerIsEligible(int $id, bool $lock = false): bool
     {
-        if ($lock) {
-            $this->accountAccess->settings(true);
-        }
         return AccountAccess::eligible($this->accountAccess->employee($id, $lock));
+    }
+
+    private function authorizeBookingWrite(int $actor, array $meeting, bool $allowOwner = false, bool $requireEligibleOwner = true): bool
+    {
+        $settings = $this->accountAccess->settings(true);
+        $owner = (int) $meeting['pegawai_id'];
+        if (!$this->isAdmin()) {
+            return $allowOwner && $actor === $owner && $this->accountAccess->lockedSession($settings, $actor);
+        }
+
+        // Never fall back to ownership after an administrator's grant was revoked.
+        return $this->accountAccess->lockedAdmin($settings, $actor)
+            && (!$requireEligibleOwner || $actor === $owner || $this->ownerIsEligible($owner, true));
     }
 
     private function assignableEmployees(): array
@@ -798,7 +808,7 @@ class MeetingController extends Controller
 
         try {
             $result = $this->meetingModel->writeBooking(function () use ($data, $ruanganId): bool {
-                if (!$this->ownerMayUseApp((int) $data['pegawai_id'], true)) {
+                if (!$this->authorizeBookingWrite($data['created_by'], $data, allowOwner: true)) {
                     return false;
                 }
                 $room = $this->ruanganModel->lockBookingRoom($ruanganId);
@@ -906,7 +916,7 @@ class MeetingController extends Controller
                 $sync = false;
                 $shared = false;
                 $current = $this->meetingModel->writeBooking(function () use ($id, $meeting, $data, $ruanganId, &$detach, &$sync, &$shared): array|false {
-                    if (!$this->ownerIsEligible((int) $meeting['pegawai_id'], true)) {
+                    if (!$this->authorizeBookingWrite($data['last_edited_by'], $meeting, allowOwner: true)) {
                         return false;
                     }
                     $room = $this->ruanganModel->lockBookingRoom($ruanganId, (int) $meeting['ruangan_id']);
@@ -1061,9 +1071,10 @@ class MeetingController extends Controller
         }
 
         try {
-            $result = $this->meetingModel->withZoomWrite($meeting, null, function () use ($meeting): string|false {
-                $deleted = $this->meetingModel->writeBooking(function () use ($meeting): bool {
-                    if (!$this->meetingModel->detachZoomBooking($meeting)) {
+            $result = $this->meetingModel->withZoomWrite($meeting, null, function () use ($meeting, $currentPegawaiId): string|false {
+                $deleted = $this->meetingModel->writeBooking(function () use ($meeting, $currentPegawaiId): bool {
+                    if (!$this->authorizeBookingWrite($currentPegawaiId, $meeting, allowOwner: true, requireEligibleOwner: false)
+                        || !$this->meetingModel->detachZoomBooking($meeting)) {
                         return false;
                     }
                     $this->managedZoom->stageRemove($meeting);
@@ -1131,11 +1142,16 @@ class MeetingController extends Controller
             $detach = $inactive && !empty($meeting['zoom_join_url']);
             $result = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting, $inactive, $detach, $updateData): string|false {
                 $updated = $this->meetingModel->writeBooking(function () use ($id, $meeting, $inactive, $detach, $updateData): bool {
+                    if (!$this->authorizeBookingWrite(
+                        $updateData['status_changed_by'],
+                        $meeting,
+                        allowOwner: $updateData['status'] === 'cancelled',
+                        requireEligibleOwner: !$inactive,
+                    )) {
+                        return false;
+                    }
                     $room = null;
                     if (!$inactive) {
-                        if (!$this->ownerIsEligible((int) $meeting['pegawai_id'], true)) {
-                            return false;
-                        }
                         $roomId = (int) $meeting['ruangan_id'];
                         $room = $this->ruanganModel->lockBookingRoom($roomId);
                         if ($room === null || strtotime($meeting['waktu_selesai']) <= time()
@@ -1252,8 +1268,10 @@ class MeetingController extends Controller
         }
 
         try {
-            $notice = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting): ?string {
-                $fields = $this->managedZoom->create($meeting, function (array $fields) use ($id): bool {
+            $actor = (int) session('pegawai_id');
+            $notice = $this->meetingModel->withZoomWrite($meeting, null, function () use ($id, $meeting, $actor): ?string {
+                $authorize = fn (): bool => $this->authorizeBookingWrite($actor, $meeting);
+                $fields = $this->managedZoom->create($meeting, $authorize, function (array $fields) use ($id): bool {
                     $this->meetingModel->setValidationRules([]);
 
                     return $this->meetingModel->update($id, array_replace($fields, ['start_token' => $this->generateStartToken()]));
@@ -1348,8 +1366,12 @@ class MeetingController extends Controller
         $zoomMeetingId = $this->extractZoomMeetingIdFromUrl($zoomJoinUrl);
         $sameSession = $zoomMeetingId === ($meeting['zoom_meeting_id'] ?? null);
         try {
-            $message = $this->meetingModel->withZoomWrite($meeting, $zoomMeetingId, function () use ($id, $meeting, $zoomJoinUrl, $zoomMeetingId, $sameSession): string|false {
-                $current = $this->meetingModel->writeBooking(function () use ($id, $meeting, $zoomJoinUrl, $zoomMeetingId, $sameSession): array|false {
+            $actor = (int) session('pegawai_id');
+            $message = $this->meetingModel->withZoomWrite($meeting, $zoomMeetingId, function () use ($id, $meeting, $zoomJoinUrl, $zoomMeetingId, $sameSession, $actor): string|false {
+                $current = $this->meetingModel->writeBooking(function () use ($id, $meeting, $zoomJoinUrl, $zoomMeetingId, $sameSession, $actor): array|false {
+                    if (!$this->authorizeBookingWrite($actor, $meeting)) {
+                        return false;
+                    }
                     $sourceMeeting = $sameSession && empty($meeting['zoom_source_meeting_id'])
                         ? null : $this->findSharedZoomSource($zoomMeetingId, (int) $id);
                     $data = $this->buildManualZoomUpdateData($zoomJoinUrl, $zoomMeetingId, $meeting, $sourceMeeting);

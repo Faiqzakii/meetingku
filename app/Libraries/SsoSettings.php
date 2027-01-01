@@ -39,13 +39,12 @@ final readonly class SsoSettings
             ->orderBy('id', 'DESC')->get(1)->getRowArray();
 
         $directory = new MenaraDirectory($this->db);
-        $units = array_column($this->db->table('menara_pegawai')->distinct()->select('unit_code')
-            ->where('deleted', 0)->where('unit_code IS NOT NULL')->orderBy('unit_code')->get()->getResultArray(), 'unit_code');
+        $units = $this->units();
         $options = array_intersect_key($settings, array_flip(['auto_create', 'sync_identity', 'provision_unit']));
         $preview = $previewError = null;
         if (($query['simulate'] ?? null) === '1') {
             try {
-                $options = $this->options($query);
+                $options = $this->options($query, $units);
                 $preview = (new MenaraProvisioning($this->db, $options + $settings))->preview($options, $settings, $sync);
             } catch (DomainException $e) {
                 $previewError = $e->getMessage();
@@ -158,7 +157,15 @@ final readonly class SsoSettings
         return $enabled ? 'SSO aktif. Gunakan Accounts untuk masuk.' : 'SSO nonaktif. Login lokal tersedia kembali.';
     }
 
-    private function options(array $input): array
+    private function units(): array
+    {
+        // MySQL's default collation can collapse distinct codes that differ in case or trailing spaces.
+        $column = $this->db->DBDriver === 'MySQLi' ? 'CAST(unit_code AS BINARY) AS unit_code' : 'unit_code';
+        return array_column($this->db->table('menara_pegawai')->distinct()->select($column, false)
+            ->where('deleted', 0)->where('unit_code IS NOT NULL')->orderBy('unit_code')->get()->getResultArray(), 'unit_code');
+    }
+
+    private function options(array $input, ?array $units = null): array
     {
         foreach (['auto_create', 'sync_identity'] as $key) {
             if (!in_array($input[$key] ?? '0', ['0', '1'], true)) {
@@ -166,15 +173,18 @@ final readonly class SsoSettings
             }
         }
         $create = ($input['auto_create'] ?? '0') === '1';
-        $unit = $input['provision_unit'] ?? '';
-        if ($create && (!is_string($unit) || $unit === '' || ($unit !== '*' && !$this->db->table('menara_pegawai')
-            ->where(['unit_code' => $unit, 'deleted' => 0])->countAllResults()))) {
-            throw new DomainException('Pilih kode unit atau seluruh direktori untuk membuat akun baru.');
+        $scope = $input['provision_scope'] ?? '';
+        $unit = null;
+        if ($create && $scope !== 'all') {
+            $unit = is_string($scope) && str_starts_with($scope, 'unit:') ? substr($scope, 5) : '';
+            if ($unit === '' || !in_array($unit, $units ?? $this->units(), true)) {
+                throw new DomainException('Pilih kode unit atau seluruh direktori untuk membuat akun baru.');
+            }
         }
         return [
             'auto_create' => (int) $create,
             'sync_identity' => (int) (($input['sync_identity'] ?? '0') === '1'),
-            'provision_unit' => $create && $unit !== '*' ? $unit : null,
+            'provision_unit' => $unit,
         ];
     }
 

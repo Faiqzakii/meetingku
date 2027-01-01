@@ -59,15 +59,15 @@ final class ManagedZoomTest extends CIUnitTestCase
         };
         $neverPersist = fn () => $this->fail('An unconfirmed create must not update the local booking.');
 
-        $this->assertNull($this->underLock($booking, fn () => $this->managed->create($booking, $neverPersist)));
+        $this->assertNull($this->createZoom($booking, $neverPersist));
         $operation = $this->managed->pending()[0];
         $this->assertFalse($this->managed->reconcile($operation['id'], 'retry'));
-        $this->assertNull($this->underLock($booking, fn () => $this->managed->create($booking, $neverPersist)));
+        $this->assertNull($this->createZoom($booking, $neverPersist));
         $this->assertSame(1, $this->provider->creates);
 
         $this->assertTrue($this->managed->reconcile($operation['id'], 'confirm-not-created'));
         $this->provider->create = static fn () => ['status' => 'rejected'];
-        $this->assertNull($this->underLock($booking, fn () => $this->managed->create($booking, $neverPersist)));
+        $this->assertNull($this->createZoom($booking, $neverPersist));
         $this->assertSame(2, $this->provider->creates);
         $this->assertSame([], $this->managed->pending());
     }
@@ -80,12 +80,12 @@ final class ManagedZoomTest extends CIUnitTestCase
             'join_url' => 'https://zoom.us/j/' . self::ZOOM_ID,
             'start_url' => 'https://zoom.us/s/' . self::ZOOM_ID,
         ]];
-        $result = $this->underLock($booking, fn () => $this->managed->create($booking, function (array $fields): bool {
+        $result = $this->createZoom($booking, function (array $fields): bool {
             $this->assertSame(self::ZOOM_ID, $this->managed->pending()[0]['zoom_id']);
             $this->assertSame('existing-token', $fields['start_token']);
             $this->assertNull($fields['zoom_source_meeting_id']);
             return false;
-        }));
+        });
 
         $this->assertNull($result);
         $this->assertNull($this->meetings->find($booking['id'])['zoom_meeting_id']);
@@ -98,7 +98,7 @@ final class ManagedZoomTest extends CIUnitTestCase
     {
         $booking = $this->booking();
         $this->provider->create = static fn () => ['status' => 'uncertain', 'error' => 'Lost response'];
-        $this->assertNull($this->underLock($booking, fn () => $this->managed->create($booking, fn () => $this->fail())));
+        $this->assertNull($this->createZoom($booking, fn () => $this->fail()));
         $operation = $this->managed->pending()[0];
         $this->provider->remote = ['id' => self::ZOOM_ID, 'agenda' => 'Some other meeting'];
         $this->assertFalse($this->managed->reconcile($operation['id'], 'confirm-created', self::ZOOM_ID));
@@ -197,6 +197,11 @@ final class ManagedZoomTest extends CIUnitTestCase
             'zoom_join_url' => 'https://zoom.us/j/' . self::ZOOM_ID,
             'zoom_start_url' => 'https://zoom.us/s/' . self::ZOOM_ID,
         ]);
+    }
+
+    private function createZoom(array $booking, Closure $persist): ?array
+    {
+        return $this->underLock($booking, fn () => $this->managed->create($booking, static fn (): bool => true, $persist));
     }
 
     private function underLock(array $booking, Closure $work): mixed

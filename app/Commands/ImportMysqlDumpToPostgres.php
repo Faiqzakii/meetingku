@@ -329,8 +329,12 @@ class ImportMysqlDumpToPostgres extends BaseCommand
 
         $inserted = 0;
         foreach ($batches as $table => $statements) {
+            $columnTypes = $types[$prefix . $table];
             foreach ($statements as $statement) {
-                $inserted += $this->importRows($pdo, $qualified[$table], $statement['columns'], $statement['rows'], $types[$prefix . $table]);
+                $columns = $statement['columns'];
+                $creatorIndex = $table === self::MEETING && isset($columnTypes['created_by']) && !in_array('created_by', $columns, true)
+                    ? array_search('pegawai_id', $columns, true) : false;
+                $inserted += $this->importRows($pdo, $qualified[$table], $columns, $statement['rows'], $columnTypes, $creatorIndex);
             }
         }
         if ($inserted !== $expected) {
@@ -722,8 +726,11 @@ class ImportMysqlDumpToPostgres extends BaseCommand
     }
 
     /** @param list<string> $columns @param list<list<mixed>> $rows @param array<string, string> $types */
-    private function importRows(PDO $pdo, string $table, array $columns, array $rows, array $types): int
+    private function importRows(PDO $pdo, string $table, array $columns, array $rows, array $types, int|false $creatorIndex): int
     {
+        if ($creatorIndex !== false) {
+            $columns[] = 'created_by';
+        }
         $columnSql = implode(', ', array_map($this->quoteIdent(...), $columns));
         $placeholders = implode(', ', array_fill(0, count($columns), '?'));
         $stmt = $pdo->prepare("INSERT INTO {$table} ({$columnSql}) VALUES ({$placeholders})");
@@ -731,7 +738,11 @@ class ImportMysqlDumpToPostgres extends BaseCommand
         $inserted = 0;
         foreach ($rows as $row) {
             try {
-                $stmt->execute($this->normalizeRow($columns, $row, $types));
+                $values = $this->normalizeRow($columns, $row, $types);
+                if ($creatorIndex !== false) {
+                    $values[] = $values[$creatorIndex];
+                }
+                $stmt->execute($values);
                 $inserted += $stmt->rowCount();
             } catch (Throwable $e) {
                 $id = $idColumn === false ? 'n/a' : (int) $row[$idColumn];

@@ -107,13 +107,14 @@
         <form class="sync-options" method="get" action="<?= $url ?>#otomatisasi">
             <label><input type="checkbox" name="auto_create" value="1" <?= $options['auto_create'] ? 'checked' : '' ?>>Buat akun khusus SSO untuk pegawai baru berstatus AKTIF atau CUTI</label>
             <div class="field">
-                <label class="field-label" for="provision_unit">Cakupan pembuatan akun baru</label>
-                <select class="input" id="provision_unit" name="provision_unit">
+                <?php $scope = !$options['auto_create'] ? '' : ($options['provision_unit'] === null ? 'all' : 'unit:' . $options['provision_unit']); ?>
+                <label class="field-label" for="provision_scope">Cakupan pembuatan akun baru</label>
+                <select class="input" id="provision_scope" name="provision_scope">
                     <option value="">Pilih cakupan</option>
                     <?php foreach ($units as $unit): ?>
-                        <option value="<?= esc($unit, 'attr') ?>" <?= $unit === $options['provision_unit'] ? 'selected' : '' ?>>Unit <?= esc($unit) ?></option>
+                        <option value="unit:<?= esc($unit, 'attr') ?>" <?= $scope === 'unit:' . $unit ? 'selected' : '' ?>>Unit <?= esc($unit) ?></option>
                     <?php endforeach; ?>
-                    <option value="*" <?= $options['auto_create'] && $options['provision_unit'] === null ? 'selected' : '' ?>>Seluruh direktori, termasuk pegawai tanpa kode unit</option>
+                    <option value="all" <?= $scope === 'all' ? 'selected' : '' ?>>Seluruh direktori, termasuk pegawai tanpa kode unit</option>
                 </select>
                 <span class="field-help">Cakupan hanya membatasi akun baru. Tinjau akses akun lama jika pegawai berganti unit.</span>
             </div>
@@ -132,7 +133,7 @@
             <p class="alert alert-danger" role="alert"><?= esc($previewError) ?></p>
         <?php elseif ($preview !== null): ?>
             <h2>Hasil simulasi</h2>
-            <p>Belum ada perubahan. Pembuatan akun: <?= $options['auto_create'] ? esc($options['provision_unit'] ?? 'seluruh direktori') : 'nonaktif' ?>.
+            <p>Belum ada perubahan. Pembuatan akun: <?= $options['auto_create'] ? ($scope === 'all' ? 'seluruh direktori' : 'unit ' . esc($options['provision_unit'])) : 'nonaktif' ?>.
                 Pembaruan identitas: <?= $options['sync_identity'] ? 'aktif' : 'nonaktif' ?>.</p>
             <ul class="sync-counts">
                 <?php foreach ($preview['counts'] as $label => $count): ?>
@@ -152,7 +153,7 @@
                     <input type="hidden" name="preview" value="<?= esc($preview['token'], 'attr') ?>">
                     <input type="hidden" name="auto_create" value="<?= (int) $options['auto_create'] ?>">
                     <input type="hidden" name="sync_identity" value="<?= (int) $options['sync_identity'] ?>">
-                    <input type="hidden" name="provision_unit" value="<?= esc($options['provision_unit'] ?? '*', 'attr') ?>">
+                    <input type="hidden" name="provision_scope" value="<?= esc($scope, 'attr') ?>">
                     <button type="submit" class="btn btn-primary" name="action" value="automation">Terapkan pilihan simulasi</button>
                 </form>
             <?php endif; ?>
