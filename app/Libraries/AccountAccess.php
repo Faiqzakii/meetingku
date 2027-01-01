@@ -268,6 +268,7 @@ final readonly class AccountAccess
             'sso_menara_id', 'sso_id_token', 'sso_expires_at', 'sso_transaction', 'sso_issuer', 'redirect_url',
         ]);
         $session->removeTempdata('menara_selection');
+        $session->removeTempdata('menara_links');
         $session->regenerate(true);
     }
 }

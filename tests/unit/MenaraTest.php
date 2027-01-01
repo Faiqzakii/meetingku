@@ -1,5 +1,6 @@
 <?php
 
+use App\Commands\MenaraLink;
 use App\Commands\MenaraScheduler;
 use App\Commands\MenaraSync;
 use App\Database\Migrations\AddAccountsSso;
@@ -857,6 +858,70 @@ final class MenaraTest extends CIUnitTestCase
         }, true);
         $this->assertSame('PINDAH', $this->row('menara_pegawai')['status']);
         $this->assertSame('v1', $this->row('menara_sync')['cursor']);
+    }
+
+    public function testLinkRejectsMissingHistoryInvalidTimesAndUnusableCursorsBeforeWriting(): void
+    {
+        $this->db->table('pegawai')->insert(['id' => 8, 'nip' => 'invalid', 'is_admin' => 1]);
+        $this->db->table('sso_settings')->update(['emergency_pegawai_id' => 8]);
+        $this->directory->sync(fn () => $this->snapshot('v1', [$this->employee('a')]));
+        $state = $this->directory->state();
+        $latest = $this->row('menara_sync_runs');
+        $blocked = function () {
+            $this->assertNotEmpty($this->directory->activity()['warning']);
+            $this->assertSame(1, $this->directory->link());
+            try {
+                $this->directory->link(true);
+                $this->fail('Link accepted without a fresh completed run.');
+            } catch (DomainException $error) {
+                $this->assertNotEmpty($error->getMessage());
+            }
+            $this->assertNull($this->row('pegawai', ['id' => 7])['menara_id']);
+            $this->assertSame(0, $this->db->table('menara_conflicts')->countAllResults());
+        };
+        foreach ([['revision' => 0], ['last_sync_at' => 'now'], ['last_sync_at' => date('Y-m-d H:i:s', time() + 60)],
+            ['last_sync_at' => date('Y-m-d H:i:s', time() - 1900)], ['last_snapshot_at' => 'yesterday'],
+            ['last_snapshot_at' => date('Y-m-d H:i:s', time() - 37 * 3600)], ['cursor' => null], ['cursor' => '  '],
+            ['cursor' => ' leading'], ['cursor' => "a\nb"], ['requested_at' => date('Y-m-d H:i:s', time() - 700)]] as $change) {
+            $this->db->table('menara_sync')->update($change);
+            $blocked();
+            $this->db->table('menara_sync')->update(array_intersect_key($state, $change));
+        }
+        foreach ([['status' => 'running'], ['status' => 'failed'], ['finished_at' => null], ['finished_at' => 'now'],
+            ['finished_at' => date('Y-m-d H:i:s', time() + 60)], ['started_at' => date('Y-m-d H:i:s', time() + 60)]] as $change) {
+            $this->db->table('menara_sync_runs')->update($change);
+            $blocked();
+            $this->db->table('menara_sync_runs')->update(array_intersect_key($latest, $change));
+        }
+        $this->db->table('menara_sync_runs')->emptyTable();
+        $blocked();
+        $this->directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'v1', 'data' => []]);
+        $this->assertSame(1, $this->directory->link(true));
+    }
+
+    public function testOnlyACompletedNewerRunCanSupersedeAnInterruptedSync(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('v1', [$this->employee('a')]));
+        $this->reject(function () {
+            $this->assertNotEmpty($this->directory->activity()['warning']);
+            $this->directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'v1', 'data' => []]);
+            return $this->changes('partial', 'CUTI', true);
+        });
+        $this->assertSame('v1', $this->directory->state()['cursor']);
+        $this->assertSame('AKTIF', $this->row('menara_pegawai')['status']);
+        $this->assertNull($this->directory->activity()['warning']);
+    }
+
+    public function testLinkCommandRejectsValuedUnknownAndTrailingArguments(): void
+    {
+        $command = new MenaraLink(service('logger'), service('commands'));
+        foreach ([['apply' => 'false'], ['apply' => '0'], ['apply' => false], ['apply' => 0], ['apply' => true],
+            ['apply' => []], ['apply' => ''], ['apply=true' => null], ['apply=false' => null], ['unknown' => null],
+            ['apply' => null, 'other' => null], ['apply' => null, 'trailing']] as $options) {
+            $this->resetStreamFilterBuffer();
+            $this->assertSame(EXIT_ERROR, $command->run($options));
+            $this->assertStringContainsString('menara:link [--apply]', $this->getStreamFilterBuffer());
+        }
     }
 
     public function testLinkRequiresUsableEmergencyAccountOnlyOnApplyAndSupportsNumericIds(): void

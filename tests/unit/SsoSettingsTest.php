@@ -49,9 +49,32 @@ final class SsoSettingsTest extends CIUnitTestCase
         return $this->withSession($session)->post($path, $fields + [csrf_token() => csrf_hash()]);
     }
 
-    private function manage(string $action, array $fields = []): TestResponse
+    private function manage(string $action, array $fields = [], ?array $session = null): TestResponse
     {
-        return $this->postForm('admin/sso', ['action' => $action] + $fields, $this->admin);
+        $session ??= in_array($action, ['link', 'replace'], true) ? $_SESSION : $this->admin;
+        return $this->postForm('admin/sso', ['action' => $action] + $fields, $session);
+    }
+
+    private function snapshot(): void
+    {
+        (new MenaraDirectory($this->db))->sync(fn () => ['hasMore' => false, 'snapshotCursor' => 'one', 'data' => [
+            ['id' => 'm-2', 'nip' => self::NIP, 'status' => 'AKTIF', 'namaLengkap' => 'Staf', 'unitKerja' => null],
+        ]], snapshot: true);
+    }
+
+    private function linkForm(string $role = 'Pegawai'): array
+    {
+        $page = $this->withSession($this->admin)->get('admin/sso');
+        $page->assertStatus(200);
+        $body = $page->response()->getBody();
+        $this->assertSame(1, preg_match('/<details\b[^>]*>(?:(?!<\/details>).)*?value="link".*?<\/details>/s', $body, $review));
+        foreach (['Periksa tautan', 'Staf (staf)', self::NIP, $role, 'm-2', 'AKTIF', 'Hubungkan akun'] as $text) {
+            $this->assertStringContainsString($text, strip_tags($review[0]));
+        }
+        preg_match_all('/name="(pegawai_id|menara_id|revision)" value="([^"]+)"/', $review[0], $fields);
+        $data = array_combine($fields[1], array_map('html_entity_decode', $fields[2]));
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $data['revision']);
+        return $data;
     }
 
     private function designate(): void
@@ -80,9 +103,12 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->passwordLogin('cadangan')->assertSessionHas('logged_in', true);
         $this->passwordLogin('staf')->assertSessionHas('logged_in', true);
         $ordinary = session()->get();
-        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('success');
+        $this->withSession($this->admin)->get('admin/sso')->assertDontSee('Hubungkan akun');
+        $this->snapshot();
+        $this->manage('link', $this->linkForm())->assertSessionHas('success');
+        $this->db->table('menara_sync')->update(['cursor' => null]);
         $this->manage('enable')->assertSessionHas('error');
-        $this->db->table('menara_sync')->where('id', 1)->update(['cursor' => 'one', 'last_snapshot_at' => date('Y-m-d H:i:s')]);
+        $this->db->table('menara_sync')->update(['cursor' => 'one']);
         $this->manage('enable')->assertSessionHas('success');
         $this->assertSame(1, $this->db->table('sso_settings')->get()->getRowArray()['enabled']);
         $this->withSession($ordinary)->get('auth/login')->assertSee('Masuk dengan Accounts');
@@ -272,6 +298,7 @@ final class SsoSettingsTest extends CIUnitTestCase
     private function prepareReplacement(): array
     {
         $this->designate();
+        $this->snapshot();
         $this->db->table('pegawai')->where('id', 2)->update(['menara_id' => 'm-2']);
         $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['deleted' => 1]);
         $this->db->table('menara_pegawai')->insert([
@@ -302,22 +329,152 @@ final class SsoSettingsTest extends CIUnitTestCase
             'id' => 4, 'nama' => 'Lokasi', 'nip' => '000000000000000004', 'username' => 'lokasi', 'password' => '!',
         ]);
         $this->db->table('menara_pegawai')->insert(['menara_id' => 'm4', 'nip' => '000000000000000004', 'status' => 'AKTIF']);
+        $page = (new SsoSettings($this->db))->overview();
+        $link = ['pegawai_id' => 4, 'menara_id' => 'm4', 'revision' => $page['available'][4]['revision']];
+        $replacement['revision'] = $page['replacements'][2]['revision'];
         $normal = ['is_admin' => 1, 'admin_suspended' => 0, 'sso_only' => 0, 'is_active' => 1, 'menara_id' => null];
         foreach ([[null, []], [99, []], [3, ['is_admin' => 0]], [3, ['admin_suspended' => 1]], [3, ['sso_only' => 1]],
             [3, ['is_active' => 0]], [3, ['menara_id' => 'other']]] as [$id, $changes]) {
             $this->db->table('pegawai')->where('id', 3)->update($changes + $normal);
             $this->db->table('sso_settings')->update(['emergency_pegawai_id' => $id]);
-            $this->manage('link', ['pegawai_id' => 4, 'menara_id' => 'm4'])->assertSessionHas('error');
+            $this->manage('link', $link)->assertSessionHas('error');
             $this->manage('replace', $replacement)->assertSessionHas('error');
             $this->assertNull((new PegawaiModel($this->db))->find(4)['menara_id']);
             $this->assertSame('m-2', (new PegawaiModel($this->db))->find(2)['menara_id']);
         }
     }
 
+    public function testSettingsLinkRejectsOldOrChangedReviewAndPreservesConfirmedAdminHold(): void
+    {
+        $this->designate();
+        $this->snapshot();
+        $model = new PegawaiModel($this->db);
+        $before = $model->find(2);
+        $form = $this->linkForm();
+        $session = $_SESSION;
+        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('error');
+        $this->manage('link', $form, $this->admin)->assertSessionHas('error');
+        $other = ['pegawai_id' => 3, 'password_fingerprint' => hash('sha256', $model->find(3)['password'])] + $session;
+        $this->manage('link', $form, $other)->assertSessionHas('error');
+        foreach ([['revision' => ''], ['revision' => [$form['revision']]], ['pegawai_id' => 3], ['menara_id' => 'M-2'],
+            ['return_to' => 'pegawai'], ['is_admin' => 1], ['confirm_nip' => self::NIP]] as $altered) {
+            $this->manage('link', $altered + $form, $session)->assertSessionHas('error');
+        }
+        foreach (['replace', 'deactivate', 'link_menara'] as $action) {
+            $this->manage($action, $form, $session)->assertSessionHas('error');
+        }
+        $this->assertSame($before, $model->find(2));
+        foreach (['is_admin' => 1, 'admin_suspended' => 1, 'access_version' => 1, 'username' => 'baru', 'nama' => 'Baru'] as $key => $value) {
+            $this->db->table('pegawai')->where('id', 2)->update([$key => $value]);
+            $this->manage('link', $form, $session)->assertSessionHas('error');
+            $this->assertSame(array_replace($before, [$key => $value]), $model->find(2));
+            $this->db->table('pegawai')->where('id', 2)->update([$key => $before[$key]]);
+        }
+        $original = $this->db->table('menara_pegawai')->get()->getRowArray();
+        foreach (['nama' => 'Resmi', 'status' => 'CUTI', 'unit_code' => 'B'] as $key => $value) {
+            $this->db->table('menara_pegawai')->update([$key => $value]);
+            $this->manage('link', $form, $session)->assertSessionHas('error');
+            $this->db->table('menara_pegawai')->update([$key => $original[$key]]);
+        }
+        $this->db->table('sso_settings')->update(['sync_identity' => 1]);
+        $this->manage('link', $form, $session)->assertSessionHas('error');
+        $this->db->table('sso_settings')->update(['sync_identity' => 0]);
+        (new MenaraDirectory($this->db))->sync(fn () => ['hasMore' => false, 'nextCursor' => 'one', 'data' => []]);
+        $this->manage('link', $form, $session)->assertSessionHas('error');
+        $this->assertSame($before, $model->find(2));
+        $this->db->table('pegawai')->where('id', 2)->update(['is_admin' => 1, 'admin_suspended' => 1]);
+        $old = $this->linkForm('Admin ditangguhkan');
+        $fresh = $this->linkForm('Admin ditangguhkan');
+        $this->manage('link', $old)->assertSessionHas('error');
+        $this->manage('link', $fresh)->assertSessionHas('success');
+        $this->assertSame(array_replace($before, ['is_admin' => 1, 'admin_suspended' => 1, 'menara_id' => 'm-2']), $model->find(2));
+        $this->manage('link', $fresh)->assertSessionHas('error');
+        $this->db->table('menara_sync_runs')->update(['status' => 'failed']);
+        $this->manage('unlink', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('success');
+        $this->assertNull($model->find(2)['menara_id']);
+    }
+
+    public function testNewLinksAndReplacementStopDuringPartialChangesUntilDuplicatesAreKnown(): void
+    {
+        $this->prepareReplacement();
+        $this->db->table('menara_pegawai')->insert([
+            'menara_id' => 'm-3', 'nama' => 'Admin', 'nip' => '198501012010011003', 'status' => 'AKTIF',
+        ]);
+        $directory = new MenaraDirectory($this->db);
+        $settings = new SsoSettings($this->db);
+        $page = $settings->overview();
+        $link = ['action' => 'link', 'pegawai_id' => 3, 'menara_id' => 'm-3', 'revision' => $page['available'][3]['revision']];
+        $replace = ['action' => 'replace', 'pegawai_id' => 2, 'old_menara_id' => 'm-2', 'menara_id' => 'M-2',
+            'confirm_nip' => self::NIP, 'revision' => $page['replacements'][2]['revision']];
+        $assertBlocked = function () use ($settings, $link, $replace, $directory) {
+            foreach ([$link, $replace] as $input) {
+                try {
+                    $settings->change($input, 1);
+                    $this->fail('Partial directory accepted.');
+                } catch (DomainException $e) {
+                    $this->assertStringContainsString('Sinkronisasi', $e->getMessage());
+                }
+            }
+            $page = $settings->overview();
+            $this->assertSame([], $page['available']);
+            $this->assertSame([], $page['replacements']);
+            $this->assertSame(1, $directory->link());
+            try {
+                $directory->link(true);
+                $this->fail('Partial directory applied via CLI.');
+            } catch (DomainException $e) {
+                $this->assertStringContainsString('Sinkronisasi', $e->getMessage());
+            }
+            $this->assertSame(['m-2', null], array_column($this->db->table('pegawai')->whereIn('id', [2, 3])->orderBy('id')->get()->getResultArray(), 'menara_id'));
+            $this->assertSame(0, $this->db->table('auth_logs')->countAllResults());
+            $this->assertSame(0, $this->db->table('menara_conflicts')->countAllResults());
+        };
+        try {
+            $directory->sync(function ($path, $query) use ($assertBlocked) {
+                if ($query['since'] === 'one') {
+                    return ['hasMore' => true, 'nextCursor' => 'partial', 'data' => [
+                        ['action' => 'UPDATE', 'pegawai' => ['id' => 'm-3', 'status' => 'CUTI']],
+                    ]];
+                }
+                $assertBlocked();
+                throw new RuntimeException('Interrupted');
+            });
+            $this->fail('Interrupted sync accepted.');
+        } catch (RuntimeException $e) {
+            $this->assertSame('Interrupted', $e->getMessage());
+        }
+        $assertBlocked();
+        $directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'end', 'data' => [
+            ['action' => 'CREATE', 'pegawai' => ['id' => 'other', 'nip' => '198501012010011003', 'status' => 'AKTIF']],
+            ['action' => 'CREATE', 'pegawai' => ['id' => 'third', 'nip' => self::NIP, 'status' => 'AKTIF']],
+        ]]);
+        $this->assertNull($directory->activity()['warning']);
+        $page = $settings->overview();
+        $this->assertSame([], $page['available']);
+        $this->assertSame([], $page['replacements']);
+        $this->assertSame(0, $directory->link(true));
+    }
+
+    public function testMissingSyncStateDoesNotBlockEmergencyRecovery(): void
+    {
+        $this->designate();
+        $this->db->table('menara_sync')->emptyTable();
+        $this->db->table('sso_settings')->update(['enabled' => 1]);
+        $this->passwordLogin('cadangan')->assertSessionHas('logged_in', true);
+        $emergency = session()->get();
+        $page = $this->withSession($emergency)->get('admin/sso?simulate=1&sync_identity=1');
+        $page->assertStatus(200);
+        $page->assertSee('Penautan dan penggantian ID belum tersedia');
+        $page->assertDontSee('Hubungkan akun');
+        $this->postForm('admin/sso', ['action' => 'disable'], $emergency)->assertSessionHas('success');
+        $this->passwordLogin('staf')->assertSessionHas('logged_in', true);
+    }
+
     public function testManualLinkRejectsInvalidNipsInactiveOrAmbiguousAccountsAndOwners(): void
     {
         $this->designate();
-        $link = ['pegawai_id' => '2', 'menara_id' => 'm-2'];
+        $this->snapshot();
+        $link = $this->linkForm();
         $model = new PegawaiModel($this->db);
         foreach (['', '12345', '12345678901234567X', '１９８５０１０１２０１００１１００２', self::NIP . "\n", null] as $nip) {
             $this->db->table('menara_pegawai')->update(['nip' => $nip]);
@@ -342,12 +499,15 @@ final class SsoSettingsTest extends CIUnitTestCase
     public function testLegacyDuplicateLocalNipBlocksLinkAndReplacement(): void
     {
         $this->designate();
+        $this->snapshot();
+        $link = $this->linkForm();
         // A legacy import need not have the unique local NIP constraint.
         $this->db->query('ALTER TABLE pegawai RENAME TO original_pegawai');
         $this->db->query('CREATE TABLE pegawai AS SELECT * FROM original_pegawai');
         $this->db->table('pegawai')->where('id', 3)->update(['nip' => self::NIP]);
-        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('error');
+        $this->manage('link', $link)->assertSessionHas('error');
         $this->assertNull((new PegawaiModel($this->db))->find(2)['menara_id']);
+        $this->withSession($this->admin)->get('admin/sso')->assertDontSee('Hubungkan akun');
         $this->db->table('pegawai')->where('id', 3)->update(['nip' => '198501012010011003']);
         $this->db->table('sso_settings')->update(['emergency_pegawai_id' => null]);
         $replacement = $this->prepareReplacement();
@@ -394,6 +554,7 @@ final class SsoSettingsTest extends CIUnitTestCase
     public function testReplacementRejectsTamperingAndStaleOrUncertainIdentitiesWithoutRevocation(): void
     {
         $fields = $this->prepareReplacement();
+        $session = $_SESSION;
         $this->db->query("INSERT INTO wa_message_queue (meta_pegawai_id, meta_kind, status) VALUES (2,'meeting_approved','pending')");
         $model = new PegawaiModel($this->db);
         $original = $model->find(2);
@@ -411,7 +572,7 @@ final class SsoSettingsTest extends CIUnitTestCase
             ['nip' => null], ['nip' => '123'], ['nip' => '198501012010011003']] as $change) {
             $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update($change + ['deleted' => 0, 'status' => 'PINDAH', 'nip' => self::NIP]);
             $this->withSession($this->admin)->get('admin/sso')->assertDontSee('Ganti ID Menara');
-            $this->manage('replace', $fields)->assertSessionHas('error');
+            $this->manage('replace', $fields, $session)->assertSessionHas('error');
         }
         $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['deleted' => 1, 'nip' => self::NIP, 'status' => 'AKTIF']);
         foreach ([['deleted' => 1], ['status' => 'PENSIUN'], ['nip' => null], ['nip' => '198501012010011003'], ['nama' => 'Berubah']] as $change) {
@@ -439,6 +600,7 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->postForm('admin/sso', ['action' => 'replace'] + $fields, session()->get())->assertRedirectTo(base_url('meeting/calendar'));
         $this->db->query("INSERT INTO wa_message_queue (meta_pegawai_id, meta_kind, status) VALUES (2,'meeting_approved','pending')");
         $this->db->query("CREATE TRIGGER stop_audit BEFORE INSERT ON auth_logs BEGIN SELECT RAISE(ABORT,'blocked'); END");
+        $fields = $this->replacementForm();
         $this->manage('replace', $fields)->assertSessionHas('error');
         $this->assertSame('m-2', $model->find(2)['menara_id']);
         $this->assertSame(0, $model->find(2)['access_version']);
@@ -451,7 +613,7 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->manage('replace', $fields)->assertSessionHas('success');
         $this->manage('unlink', ['pegawai_id' => '2', 'menara_id' => 'M-2'])->assertSessionHas('success');
         $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'M-2'])->assertSessionHas('error');
-        $this->db->table('menara_sync')->update(['cursor' => 'base', 'last_snapshot_at' => '2026-12-30 00:00:00']);
+        $this->withSession($this->admin)->get('admin/sso')->assertDontSee('Hubungkan akun');
         $this->assertSame(0, (new MenaraDirectory($this->db))->link(true));
         $this->assertNull((new PegawaiModel($this->db))->find(2)['menara_id']);
     }
@@ -462,7 +624,7 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 0]);
         $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['deleted' => 0, 'status' => 'PENSIUN']);
         $this->db->table('sso_settings')->update(['auto_create' => 1, 'sync_identity' => 1]);
-        $this->db->table('menara_sync')->update(['cursor' => 'base', 'last_snapshot_at' => '2026-12-30 00:00:00']);
+        $this->db->table('menara_sync')->update(['cursor' => 'base']);
         $directory = new MenaraDirectory($this->db);
         $directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'base', 'data' => []]);
         $this->assertSame(0, $directory->link(true));
@@ -491,7 +653,8 @@ final class SsoSettingsTest extends CIUnitTestCase
     public function testRevokedLinkedAccountCannotBeUnlinkedToRestoreLocalAccess(): void
     {
         $this->designate();
-        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('success');
+        $this->snapshot();
+        $this->manage('link', $this->linkForm())->assertSessionHas('success');
         $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['status' => 'PENSIUN']);
         $this->manage('unlink', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('error');
         $this->assertSame('m-2', $this->db->table('pegawai')->where('id', 2)->get()->getRowArray()['menara_id']);
@@ -500,13 +663,15 @@ final class SsoSettingsTest extends CIUnitTestCase
     public function testAdminCanReviewConflictLinkOnceAndRevokeLocalAccessEvenWhenSsoIsOff(): void
     {
         $this->designate();
+        $this->snapshot();
         $this->db->table('menara_conflicts')->insert([
             'pegawai_id' => 2, 'menara_id' => 'm-2', 'reason' => 'NIP duplikat', 'created_at' => date('Y-m-d H:i:s'),
         ]);
         $conflictId = (string) $this->db->insertID();
         $this->withSession($this->admin)->get('admin/sso')->assertSee('NIP duplikat');
-        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'missing'])->assertSessionHas('error');
-        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('success');
+        $form = $this->linkForm();
+        $this->manage('link', ['menara_id' => 'missing'] + $form)->assertSessionHas('error');
+        $this->manage('link', $form)->assertSessionHas('success');
         $this->manage('link', ['pegawai_id' => '3', 'menara_id' => 'm-2'])->assertSessionHas('error');
         $this->manage('resolve', ['conflict_id' => $conflictId])->assertSessionHas('success');
         $this->withSession($this->admin)->get('admin/sso')->assertDontSee('NIP duplikat');

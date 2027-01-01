@@ -9,6 +9,8 @@ use DomainException;
 
 final readonly class SsoSettings
 {
+    private const STALE_LINK = 'Pilihan tidak berlaku lagi. Muat ulang Pengaturan SSO dan periksa kembali identitas serta peran akun.';
+
     private AccountAccess $access;
 
     public function __construct(private BaseConnection $db)
@@ -29,7 +31,16 @@ final readonly class SsoSettings
                 break;
             }
         }
-        [$available, $replacements] = $emergencyReady ? $this->linkOptions($employees, $settings) : [[], []];
+        $activity = (new MenaraDirectory($this->db))->activity($sync);
+        $available = $replacements = [];
+        session()->removeTempdata('menara_links');
+        if ($emergencyReady && $activity['warning'] === null) {
+            $key = bin2hex(random_bytes(32));
+            [$available, $replacements] = $this->linkOptions($employees, $settings, $key, (int) session('pegawai_id'), $activity['revision']);
+            if ($available || $replacements) {
+                session()->setTempdata('menara_links', $key, 600);
+            }
+        }
         $conflicts = $this->db->table('menara_conflicts c')
             ->select('c.id, c.pegawai_id, c.menara_id, c.reason, c.created_at, p.username, m.nama, m.nip')
             ->join('pegawai p', 'p.id = c.pegawai_id', 'left')->join('menara_pegawai m', 'm.menara_id = c.menara_id', 'left')
@@ -38,12 +49,14 @@ final readonly class SsoSettings
             ->where(['event' => 'emergency_login', 'pegawai_id' => $settings['emergency_pegawai_id']])
             ->orderBy('id', 'DESC')->get(1)->getRowArray();
 
-        $directory = new MenaraDirectory($this->db);
         $options = ['sync_identity' => (int) $settings['sync_identity']];
         $preview = $previewError = null;
         if (($query['simulate'] ?? null) === '1') {
             try {
                 self::rejectLegacyOptions($query);
+                if ($sync === null) {
+                    throw new DomainException('Status sinkronisasi belum tersedia. Periksa migrasi Menara.');
+                }
                 $options = $this->options($query);
                 $preview = (new MenaraProvisioning($this->db, $options + $settings))->preview($options, $settings, $sync);
             } catch (DomainException $e) {
@@ -67,7 +80,7 @@ final readonly class SsoSettings
             'automated' => (bool) $settings['sync_identity'],
             'preview' => $preview,
             'previewError' => $previewError,
-            'activity' => $directory->activity(),
+            'activity' => $activity,
         ];
     }
 
@@ -110,6 +123,9 @@ final readonly class SsoSettings
             }
             self::rejectLegacyOptions($input);
             $action = $input['action'] ?? null;
+            if (array_key_exists('revision', $input) && !in_array($action, ['add_menara', 'link_menara', 'link', 'replace'], true)) {
+                throw new DomainException(self::STALE_LINK);
+            }
             $message = match ($action) {
                 'enable', 'disable' => $this->toggle($settings, $action === 'enable'),
                 'resolve' => $this->resolve(self::positiveId($input['conflict_id'] ?? null)),
@@ -208,13 +224,19 @@ final readonly class SsoSettings
         return 'Konflik ditandai selesai. Jika datanya masih bermasalah, konflik dapat muncul lagi.';
     }
 
-    private function linkOptions(array $employees, array $settings, ?string $nip = null): array
-    {
+    private function linkOptions(
+        array $employees,
+        array $settings,
+        #[\SensitiveParameter] string $key,
+        int $actor,
+        int $revision,
+        ?string $nip = null,
+    ): array {
         $unique = $this->db->table('pegawai')->select('nip')->groupBy('nip')->having('COUNT(*) = 1');
         if ($nip !== null) {
             $unique->where('nip', $nip);
         }
-        $rows = $this->db->table('menara_pegawai m')->select('m.menara_id, m.nip, m.nama, m.status, m.deleted, p.id AS owner_id')
+        $rows = $this->db->table('menara_pegawai m')->select('m.menara_id, m.nip, m.nama, m.status, m.deleted, m.unit_code, p.id AS owner_id')
             ->join('pegawai p', 'p.menara_id = m.menara_id', 'left')->whereIn('m.nip', $unique)->get();
         $byNip = [];
         while ($row = $rows->getUnbufferedRow('array')) {
@@ -229,7 +251,7 @@ final readonly class SsoSettings
                 continue;
             }
             $matches = $byNip[$employee['nip']] ?? [];
-            if ($employee['menara_id'] === null && ((int) $employee['is_active'] !== 1 || count($matches) !== 1)) {
+            if ($employee['menara_id'] === null && (!AccountAccess::eligible($employee) || count($matches) !== 1)) {
                 continue;
             }
             $new = $old = null;
@@ -251,15 +273,16 @@ final readonly class SsoSettings
                     $new = $row;
                 }
             }
-            if ($new === null) {
+            if ($new === null || ($employee['menara_id'] !== null && $old === null)) {
                 continue;
             }
-            if ($employee['menara_id'] === null) {
+            $review = [$id, $employee['username'], $employee['nama'], $employee['nip'], $employee['is_active'],
+                $employee['sso_only'], $employee['is_admin'], $employee['admin_suspended'], $employee['access_version'], $old, $new];
+            $new['revision'] = MenaraMembership::revision($key, $actor, $old === null ? 'link' : 'replace', $review, $settings, $revision);
+            if ($old === null) {
                 $available[$id] = $new;
-            } elseif ($old !== null) {
-                $revision = hash('sha256', serialize([$id, $employee['username'], $employee['nama'], $employee['is_active'],
-                    $employee['sso_only'], $employee['is_admin'], $employee['admin_suspended'], $employee['access_version'], $old, $new]));
-                $replacements[$id] = $new + ['old' => $old, 'revision' => $revision];
+            } else {
+                $replacements[$id] = $new + ['old' => $old];
             }
         }
         return [$available, $replacements];
@@ -298,25 +321,12 @@ final readonly class SsoSettings
         if (!$employee || $id === $emergencyId || !AccountAccess::validNip($employee['nip'])) {
             throw new DomainException('Pilih akun selain admin darurat dengan NIP 18 digit.');
         }
-        if ($input['action'] === 'link_menara') {
-            (new MenaraMembership($this->db))->confirm($input, $actor, $settings, $id);
-        } elseif ($input['action'] === 'link' && (isset($input['revision']) || isset($input['return_to']))) {
-            throw new DomainException('Periksa ulang tautan di Pengaturan SSO.');
-        }
-        [$available, $replacements] = $this->linkOptions([$employee], $settings, $employee['nip']);
         $replace = $input['action'] === 'replace';
-        $proposal = $replace ? ($replacements[$id] ?? null) : ($available[$id] ?? null);
-        if (!$proposal || $proposal['menara_id'] !== MenaraPages::identity($input['menara_id'] ?? null)) {
-            throw new DomainException('Tautan tidak tersedia. Periksa kesamaan NIP, data ganda, dan status kedua akun.');
-        }
+        $proposal = $input['action'] === 'link_menara'
+            ? (new MenaraMembership($this->db))->confirm($input, $actor, $settings, $id)
+            : $this->confirmLink($employee, $settings, $input, $actor, $replace);
         $data = ['menara_id' => $proposal['menara_id']];
         if ($replace) {
-            if ($employee['menara_id'] !== ($input['old_menara_id'] ?? null) || $proposal['revision'] !== ($input['revision'] ?? null)) {
-                throw new DomainException('Identitas sudah berubah. Muat ulang halaman dan periksa kedua ID Menara.');
-            }
-            if ($employee['nip'] !== ($input['confirm_nip'] ?? null)) {
-                throw new DomainException('NIP konfirmasi tidak cocok. Periksa akun dan kedua ID Menara.');
-            }
             if (bool_val($employee['is_admin'])) {
                 $data['admin_suspended'] = 1;
             }
@@ -332,6 +342,33 @@ final readonly class SsoSettings
             throw new DatabaseException('Tautan Menara tidak tersimpan.');
         }
         return $replace ? 'ID Menara diganti. Periksa konflik terkait dan tandai selesai.' : 'Akun terhubung ke Menara.';
+    }
+
+    private function confirmLink(array $employee, array $settings, array $input, int $actor, bool $replace): array
+    {
+        $revision = (new MenaraDirectory($this->db))->requireReady();
+        $key = session()->getTempdata('menara_links');
+        $allowed = ['action', 'pegawai_id', 'menara_id', 'revision'];
+        if ($replace) {
+            $allowed[] = 'old_menara_id';
+            $allowed[] = 'confirm_nip';
+        }
+        if (!is_string($key) || !is_string($input['revision'] ?? null) || array_diff(array_keys($input), $allowed)) {
+            throw new DomainException(self::STALE_LINK);
+        }
+        [$available, $replacements] = $this->linkOptions([$employee], $settings, $key, $actor, $revision, $employee['nip']);
+        $id = (int) $employee['id'];
+        $proposal = $replace ? ($replacements[$id] ?? null) : ($available[$id] ?? null);
+        if (!$proposal || $proposal['menara_id'] !== ($input['menara_id'] ?? null)
+            || !hash_equals($proposal['revision'], $input['revision'])
+            || ($replace && $employee['menara_id'] !== ($input['old_menara_id'] ?? null))) {
+            throw new DomainException(self::STALE_LINK);
+        }
+        if ($replace && $employee['nip'] !== ($input['confirm_nip'] ?? null)) {
+            throw new DomainException('NIP konfirmasi tidak cocok. Periksa akun dan kedua ID Menara.');
+        }
+        session()->removeTempdata('menara_links');
+        return $proposal;
     }
 
     private function employeeChange(array $settings, #[\SensitiveParameter] array $input, int $actor): string

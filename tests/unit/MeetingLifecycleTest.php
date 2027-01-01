@@ -10,6 +10,7 @@ use App\Models\WaMessageQueueModel;
 use CodeIgniter\Config\Factories;
 use CodeIgniter\Database\SQLite3\Forge;
 use CodeIgniter\Test\CIUnitTestCase;
+use CodeIgniter\Test\StreamFilterTrait;
 use Config\Database;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -22,6 +23,8 @@ require_once APPPATH . 'Database/Migrations/2026-12-09-000003_CreateZoomOperatio
 #[PreserveGlobalState(false)]
 final class MeetingLifecycleTest extends CIUnitTestCase
 {
+    use StreamFilterTrait;
+
     private MeetingModel $bookings;
     private WaMessageQueueModel $queue;
 
@@ -546,6 +549,55 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         ]);
         $this->assertSame(3, $this->bookings->find($offline)['pegawai_id']);
         $this->assertNull($this->bookings->find($offline)['start_token']);
+    }
+
+    public function testRestoreInvalidatesHostLinksWithoutRevivingNoticesForTheFormerOwner(): void
+    {
+        $start = new DateTimeImmutable('-5 minutes');
+        $manual = $this->booking($start, 1, 'approved');
+        $managed = $this->booking($start, 1, 'approved');
+        $expired = $this->booking(new DateTimeImmutable('-2 days'), 1, 'cancelled');
+        $join = 'https://zoom.example.test/j/123456789';
+        $host = 'https://zoom.us/s/987654321';
+        $this->db->table('meeting')->where('id', $manual)->update([
+            'start_token' => 'old-manual', 'zoom_meeting_id' => '123456789', 'zoom_join_url' => $join,
+        ]);
+        $this->db->table('meeting')->where('id', $managed)->update([
+            'start_token' => 'old-managed', 'zoom_meeting_id' => '987654321', 'zoom_start_url' => $host,
+        ]);
+        $this->db->table('meeting')->where('id', $expired)->update(['start_token' => 'old-expired']);
+        $before = $this->bookings->find($manual);
+        $revision = MeetingNotice::revision($before, 'zoom_manual_created');
+        $this->db->query('ALTER TABLE wa_message_queue ADD COLUMN claim_token TEXT');
+        $this->db->query('ALTER TABLE wa_message_queue ADD COLUMN last_error TEXT');
+        foreach (['pending', 'processing', 'needs_review', 'sent'] as $status) {
+            $this->queue->insert([
+                'message' => '/zoom/start/old-manual', 'meta_kind' => 'zoom_manual_created', 'meta_meeting_id' => $manual,
+                'meta_revision' => $revision, 'meta_pegawai_id' => 1, 'to_number' => '62800000222', 'status' => $status,
+            ]);
+        }
+        $commands = service('commands');
+        $this->assertSame(EXIT_SUCCESS, $commands->run('wa:queue-hold', []));
+        $held = $this->queue->orderBy('id')->findAll();
+        $this->assertSame(['needs_review', 'needs_review', 'needs_review', 'sent'], array_column($held, 'status'));
+
+        $zoom = $this->createMock(ZoomLibrary::class);
+        $zoom->expects($this->once())->method('getMeeting')->with('987654321')->willReturn(['start_url' => $host]);
+        $controller = new MeetingController(null, $zoom);
+        $controller->initController(service('incomingrequest'), service('response'), service('logger'));
+        session()->remove('logged_in');
+        $this->assertSame($join, $controller->startHost('old-manual')->getHeaderLine('Location'));
+        $this->assertSame(EXIT_SUCCESS, $commands->run('zoom:rotate-host-tokens', ['apply' => null]));
+        foreach (['old-manual', 'old-managed', 'old-expired'] as $old) {
+            $this->assertStringContainsString('Link host tidak valid', $controller->startHost($old));
+        }
+        $current = $this->bookings->find($manual);
+        $this->assertSame($before, array_replace($current, ['start_token' => 'old-manual']));
+        $this->assertSame($join, $controller->startHost($current['start_token'])->getHeaderLine('Location'));
+        $this->assertSame($host, $controller->startHost($this->bookings->find($managed)['start_token'])->getHeaderLine('Location'));
+        $this->assertNotEmpty($this->bookings->find($expired)['start_token']);
+        $this->assertFalse(MeetingNotice::matchesRevision($current, 'zoom_manual_created', $revision));
+        $this->assertSame($held, $this->queue->orderBy('id')->findAll());
     }
 
     private function otherBooking(DateTimeImmutable $start, string $status): int

@@ -13,10 +13,14 @@ final class MenaraDirectory
     {
     }
 
+    private function readState(): ?array
+    {
+        return $this->db->table('menara_sync')->where('id', 1)->get()->getRowArray();
+    }
+
     public function state(): array
     {
-        return $this->db->table('menara_sync')->where('id', 1)->get()->getRowArray()
-            ?? throw new RuntimeException('Status sinkronisasi belum tersedia.');
+        return $this->readState() ?? throw new RuntimeException('Status sinkronisasi belum tersedia.');
     }
 
     public function sync(?callable $fetch = null, bool $snapshot = false, bool $scheduled = false, bool $skipHistory = false): void
@@ -24,14 +28,19 @@ final class MenaraDirectory
         if ($skipHistory && (!$snapshot || $scheduled)) {
             throw new DomainException('--skip-history hanya untuk pemulihan manual dengan --snapshot.');
         }
-        $state = $this->state();
+        // Run IDs must order the captured revisions. A newer completion fences out every older writer.
+        [$state, $snapshot, $runId] = $this->transaction(function () use ($snapshot) {
+            (new AccountAccess($this->db))->settings(true);
+            $state = $this->state();
+            $snapshot = $snapshot || $state['cursor'] === null;
+            if (!$this->db->table('menara_sync_runs')->insert([
+                'kind' => $snapshot ? 'snapshot' : 'changes', 'started_at' => date('Y-m-d H:i:s'), 'status' => 'running',
+            ])) {
+                throw new RuntimeException('Pencatatan sinkronisasi gagal.');
+            }
+            return [$state, $snapshot, (int) $this->db->insertID()];
+        });
         $revision = (int) $state['revision'];
-        $snapshot = $snapshot || $state['cursor'] === null;
-        $run = ['kind' => $snapshot ? 'snapshot' : 'changes', 'started_at' => date('Y-m-d H:i:s')];
-        if (!$this->db->table('menara_sync_runs')->insert($run + ['status' => 'running'])) {
-            throw new RuntimeException('Pencatatan sinkronisasi gagal.');
-        }
-        $runId = (int) $this->db->insertID();
         try {
             $fetch ??= MenaraClient::configured();
             if ($snapshot) {
@@ -48,7 +57,10 @@ final class MenaraDirectory
                 }
             }
         } catch (Throwable $error) {
-            $this->finishRun($runId, 'failed', 'Periksa koneksi, izin Menara, migrasi dan data sinkronisasi.');
+            $this->transaction(function () use ($runId) {
+                (new AccountAccess($this->db))->settings(true);
+                $this->finishRun($runId, 'failed', 'Periksa koneksi, izin Menara, migrasi dan data sinkronisasi.');
+            });
             throw $error;
         }
     }
@@ -250,27 +262,55 @@ final class MenaraDirectory
         $access->revoke(array_keys($exits));
     }
 
-    public function activity(): array
+    public function activity(?array $state = null): array
     {
-        $state = $this->state();
-        $runs = $this->db->table('menara_sync_runs')->orderBy('id', 'DESC')->get(10)->getResultArray();
+        return $this->syncActivity($state ?? $this->readState(), 10);
+    }
+
+    /** Call inside the settings transaction, after taking the settings lock. */
+    public function requireReady(): int
+    {
+        $state = $this->locked('menara_sync', '*', ' WHERE id = 1')[0] ?? null;
+        $activity = $this->syncActivity($state, 1);
+        if ($activity['warning'] !== null) {
+            throw new DomainException($activity['warning']);
+        }
+        return $activity['revision'];
+    }
+
+    private static function timestamp(?string $value): ?int
+    {
+        $time = $value === null ? false : strtotime($value);
+        return $time !== false && date('Y-m-d H:i:s', $time) === $value ? $time : null;
+    }
+
+    private function syncActivity(?array $state, int $limit): array
+    {
+        $runs = $this->db->table('menara_sync_runs')->orderBy('id', 'DESC')->get($limit)->getResultArray();
         $latest = $runs[0] ?? null;
         $now = time();
-        $sync = strtotime($state['last_sync_at'] ?? '');
-        $snapshot = strtotime($state['last_snapshot_at'] ?? '');
+        $started = self::timestamp($latest['started_at'] ?? null);
+        $finished = self::timestamp($latest['finished_at'] ?? null);
+        $sync = self::timestamp($state['last_sync_at'] ?? null);
+        $snapshot = self::timestamp($state['last_snapshot_at'] ?? null);
+        $requested = self::timestamp($state['requested_at'] ?? null);
+        $revision = filter_var($state['revision'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $warning = match (true) {
-            ($latest['status'] ?? null) === 'failed' => 'Sinkronisasi terakhir gagal. Periksa riwayat di Pengaturan SSO.',
-            $latest && ($latest['status'] !== 'completed' || !$latest['finished_at']) => 'Sinkronisasi belum selesai. Tunggu hingga selesai, lalu cari lagi.',
-            $state['requested_at'] !== null && strtotime($state['requested_at']) < $now - 600 => 'Permintaan belum selesai. Periksa penjadwal Menara.',
-            !$sync || $sync > $now => 'Belum ada sinkronisasi Menara yang berhasil dengan waktu yang valid.',
+            ($latest['status'] ?? null) === 'failed' => 'Sinkronisasi terakhir gagal. Periksa riwayat di Pengaturan SSO dan jalankan ulang sinkronisasi.',
+            $latest && $latest['status'] !== 'completed' => 'Sinkronisasi belum selesai. Tunggu hingga selesai, lalu muat ulang halaman.',
+            !$snapshot || !MenaraPages::validCursor($state['cursor'] ?? null) => 'Jalankan sinkronisasi penuh Menara terlebih dahulu.',
+            !$latest || !$sync || !$started || !$finished || $started > $sync || $sync > $finished || $finished > $now
+                || $snapshot > $sync || $revision === false || !in_array($latest['kind'], ['changes', 'snapshot'], true)
+                => 'Sinkronisasi Menara belum dapat diverifikasi. Periksa waktu server dan jalankan ulang sinkronisasi.',
+            ($state['requested_at'] ?? null) !== null && (!$requested || $requested > $now || $requested < $now - 600)
+                => 'Permintaan belum selesai. Periksa penjadwal Menara.',
             $sync < $now - 1800 => 'Data Menara lebih dari 30 menit. Periksa penjadwal sebelum mengubah akses.',
-            !$snapshot || $snapshot > $sync || trim($state['cursor'] ?? '') === '' => 'Jalankan sinkronisasi penuh Menara terlebih dahulu.',
-            $snapshot < $now - 36 * 3600 => 'Snapshot penuh terlambat. Periksa kesehatan sinkronisasi Menara.',
+            $snapshot < $now - 36 * 3600 => 'Snapshot penuh lebih dari 36 jam. Jalankan sinkronisasi penuh Menara.',
             default => null,
         };
         return [
-            'revision' => $state['revision'],
-            'lastSync' => $state['last_sync_at'], 'requestedAt' => $state['requested_at'],
+            'revision' => (int) $revision,
+            'lastSync' => $state['last_sync_at'] ?? null, 'requestedAt' => $state['requested_at'] ?? null,
             'warning' => $warning, 'runs' => $runs,
         ];
     }
@@ -327,15 +367,20 @@ final class MenaraDirectory
         }
     }
 
-    public function link(bool $apply = false): int
+    public function link(bool $apply = false, ?string &$warning = null): int
     {
-        return $this->transaction(function () use ($apply) {
-            // The admin UI takes the settings lock before locking any account.
-            $settings = $this->locked('sso_settings', 'emergency_pegawai_id', ' WHERE id = 1');
-            if (!$settings || !$this->locked('menara_sync', 'id', ' WHERE id = 1 AND last_snapshot_at IS NOT NULL')) {
-                throw new RuntimeException('Jalankan snapshot Menara terlebih dahulu.');
+        return $this->transaction(function () use ($apply, &$warning) {
+            $settings = (new AccountAccess($this->db))->settings(true);
+            if ($apply) {
+                $this->requireReady();
+            } else {
+                $state = $this->readState();
+                if (empty($state['last_snapshot_at'])) {
+                    throw new DomainException('Jalankan snapshot Menara terlebih dahulu.');
+                }
+                $warning = $this->syncActivity($state, 1)['warning'];
             }
-            return $this->review($apply, (int) $settings[0]['emergency_pegawai_id']);
+            return $this->review($apply, (int) $settings['emergency_pegawai_id']);
         });
     }
 

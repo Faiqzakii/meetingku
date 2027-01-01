@@ -105,10 +105,15 @@ final class MenaraPages
         return $id;
     }
 
+    public static function validCursor(mixed $value): bool
+    {
+        return is_string($value) && $value !== '' && trim($value) === $value
+            && strlen($value) <= 4096 && preg_match('/[\x00-\x1f\x7f]/', $value) === 0;
+    }
+
     private static function token(mixed $value): string
     {
-        if (!is_string($value) || $value === '' || trim($value) !== $value
-            || strlen($value) > 4096 || preg_match('/[\x00-\x1f\x7f]/', $value)) {
+        if (!self::validCursor($value)) {
             throw new RuntimeException('Cursor Menara tidak valid.');
         }
         return $value;

@@ -1,5 +1,6 @@
 <?php
 
+use App\Commands\MenaraLink;
 use App\Database\Migrations\AutomateMenara;
 use App\Libraries\AccountAccess;
 use App\Libraries\MenaraDirectory;
@@ -11,6 +12,7 @@ use CodeIgniter\HTTP\CURLRequest;
 use CodeIgniter\Security\Exceptions\SecurityException;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\FeatureTestTrait;
+use CodeIgniter\Test\StreamFilterTrait;
 use CodeIgniter\Test\TestResponse;
 use Config\Services;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -22,6 +24,7 @@ use Tests\Support\Libraries\PegawaiTestDatabase;
 final class MenaraMembershipTest extends CIUnitTestCase
 {
     use FeatureTestTrait;
+    use StreamFilterTrait;
 
     private const NIP = '098501012010011004';
     private const LOCAL_NIP = '198501012010011002';
@@ -77,6 +80,27 @@ final class MenaraMembershipTest extends CIUnitTestCase
         $fields = array_combine($parts[1], array_map('html_entity_decode', $parts[2]));
         $this->assertSame('pegawai', $fields['return_to']);
         return $fields;
+    }
+
+    public function testLinkCommandSimulatesWithoutWritesAndOnlyAppliesAfterSuccessfulSync(): void
+    {
+        $command = new MenaraLink(service('logger'), service('commands'));
+        $this->db->table('menara_sync_runs')->update(['status' => 'failed']);
+        $this->assertSame(EXIT_SUCCESS, $command->run([]));
+        $this->assertStringContainsString('Simulasi', $this->getStreamFilterBuffer());
+        $this->assertStringContainsString('gagal', $this->getStreamFilterBuffer());
+        $this->resetStreamFilterBuffer();
+        $this->assertSame(EXIT_ERROR, $command->run(['apply' => null]));
+        $this->assertStringContainsString('gagal', $this->getStreamFilterBuffer());
+        $this->assertNull($this->model->find(2)['menara_id']);
+        $this->assertSame(0, $this->db->table('menara_conflicts')->countAllResults());
+        (new MenaraDirectory($this->db))->sync(fn () => ['hasMore' => false, 'nextCursor' => 'v1', 'data' => []]);
+        $this->assertSame(EXIT_SUCCESS, $command->run([]));
+        $this->assertNull($this->model->find(2)['menara_id']);
+        $this->assertSame(EXIT_SUCCESS, $command->run(['apply' => null]));
+        $this->assertSame('m-2', $this->model->find(2)['menara_id']);
+        $this->assertNull($this->model->find(1)['menara_id']);
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
     }
 
     public function testOnlyExplicitConfirmationCreatesOneSsoOnlyAccountAndRollbackCannotEnablePasswords(): void
@@ -187,6 +211,24 @@ final class MenaraMembershipTest extends CIUnitTestCase
         $form = $this->form('resmi', 'link_menara');
         $this->submit('admin/sso', $form)->assertSessionHas('success');
         $this->assertTrue(AccountAccess::admin($this->model->find(2)));
+    }
+
+    public function testSettingsAndSearchReviewsCannotSubstituteForEachOtherOrSurviveLogin(): void
+    {
+        $search = $this->form('resmi', 'link_menara');
+        $settings = new SsoSettings($this->db);
+        $review = $settings->overview()['available'][2];
+        $link = ['action' => 'link', 'pegawai_id' => '2', 'menara_id' => 'm-2', 'revision' => $review['revision']];
+        $this->submit('admin/sso', ['revision' => $search['revision']] + $link)->assertSessionHas('error');
+        $this->submit('admin/sso', ['revision' => $review['revision']] + $search)->assertSessionHas('error');
+        $this->assertNull($this->model->find(2)['menara_id']);
+        $this->submit('admin/sso', $search)->assertSessionHas('success');
+        $this->submit('admin/sso', ['action' => 'unlink', 'pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('success');
+        $this->submit('admin/sso', $link)->assertSessionHas('error');
+        $fresh = ['revision' => $settings->overview()['available'][2]['revision']] + $link;
+        $this->assertTrue((new AccountAccess($this->db))->localLogin('cadangan', 'test-only-local-passphrase'));
+        $this->submit('admin/sso', $fresh)->assertSessionHas('error');
+        $this->assertNull($this->model->find(2)['menara_id']);
     }
 
     public function testAddRejectsForgedPayloadAndRereadsChangedDirectoryFields(): void

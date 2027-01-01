@@ -51,7 +51,7 @@ final readonly class MenaraMembership
             if ($reason === null) {
                 $action = $row['id'] === null ? 'add_menara' : 'link_menara';
                 $key ??= bin2hex(random_bytes(32));
-                $revision = $this->revision($key, $actor, $action, $row, $settings, $activity);
+                $revision = self::revision($key, $actor, $action, $row, $settings, $activity['revision']);
                 if ($row['id'] !== null) {
                     $local = [
                         'id' => (int) $row['id'], 'nama' => $row['local_name'], 'username' => $row['username'],
@@ -86,14 +86,11 @@ final readonly class MenaraMembership
             || ($input['return_to'] ?? null) !== 'pegawai' || array_diff(array_keys($input), $allowed)) {
             throw new DomainException(self::STALE);
         }
-        $activity = (new MenaraDirectory($this->db))->activity();
-        if ($activity['warning'] !== null) {
-            throw new DomainException($activity['warning']);
-        }
+        $revision = (new MenaraDirectory($this->db))->requireReady();
         $row = $this->lookup($id, true)[0] ?? null;
         if (!$row || $row['menara_id'] !== $id || ($row['id'] === null ? null : (int) $row['id']) !== $target
             || $this->blocked($row, (int) $settings['emergency_pegawai_id']) !== null
-            || !hash_equals($this->revision($key, $actor, $action, $row, $settings, $activity), $input['revision'])) {
+            || !hash_equals(self::revision($key, $actor, $action, $row, $settings, $revision), $input['revision'])) {
             throw new DomainException(self::STALE);
         }
         session()->removeTempdata('menara_selection');
@@ -105,9 +102,9 @@ final readonly class MenaraMembership
         return preg_replace('/\A\s+|\s+\z/u', '', $text) ?? '';
     }
 
-    private function revision(string $key, int $actor, string $action, array $row, array $settings, array $activity): string
+    public static function revision(#[\SensitiveParameter] string $key, int $actor, string $action, array $row, array $settings, int $revision): string
     {
-        return hash_hmac('sha256', serialize([$actor, (int) session('access_version'), $action, $row, $settings, $activity['revision']]), $key);
+        return hash_hmac('sha256', serialize([$actor, (int) session('access_version'), $action, $row, $settings, $revision]), $key);
     }
 
     private function blocked(array $row, int $emergency): ?string

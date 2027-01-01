@@ -37,6 +37,7 @@ class Commands extends BaseConfig
         'wa:queue-reconcile' => \App\Commands\WaQueueReconcile::class,
         'wa:daily-summary' => \App\Commands\WaDailySummary::class,
         'wa:daily-summary-scheduler' => \App\Commands\WaDailySummaryScheduler::class,
+        'zoom:rotate-host-tokens' => \App\Commands\RotateZoomHostTokens::class,
         'db:import-mysql-dump' => \App\Commands\ImportMysqlDumpToPostgres::class,
     ];
 }
