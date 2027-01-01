@@ -1,6 +1,7 @@
 <?php
 
 use App\Commands\MenaraScheduler;
+use App\Commands\MenaraSync;
 use App\Database\Migrations\AddAccountsSso;
 use App\Libraries\AccountAccess;
 use App\Libraries\MenaraClient;
@@ -8,9 +9,12 @@ use App\Libraries\MenaraDirectory;
 use CodeIgniter\Database\SQLite3\Connection;
 use CodeIgniter\Database\SQLite3\Forge;
 use CodeIgniter\Test\CIUnitTestCase;
+use CodeIgniter\Test\StreamFilterTrait;
 
 final class MenaraTest extends CIUnitTestCase
 {
+    use StreamFilterTrait;
+
     private const NIP = '000000000000000001';
     private AddAccountsSso $migration;
     private MenaraDirectory $directory;
@@ -85,7 +89,9 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertNotNull($this->row('menara_sync')['last_snapshot_at']);
         $this->assertNull($this->row('pegawai')['menara_id']);
         $this->assertSame(1, $this->db->table('pegawai')->countAllResults());
-        $this->directory->sync(fn () => $this->snapshot('v2', [$this->employee('a')]), true);
+        $this->directory->sync(fn ($path) => $path === 'snapshot'
+            ? $this->snapshot('v2', [$this->employee('a')])
+            : ['nextCursor' => 'v2', 'hasMore' => false, 'data' => []], snapshot: true);
         $this->assertSame(1, $this->row('menara_pegawai', ['menara_id' => 'A'])['deleted']);
         $this->assertSame(0, $this->row('menara_pegawai', ['menara_id' => 'a'])['deleted']);
     }
@@ -125,6 +131,146 @@ final class MenaraTest extends CIUnitTestCase
             $this->assertSame(1, $this->db->table('menara_pegawai')->countAllResults());
             $this->assertSame(0, $this->row('menara_pegawai')['deleted']);
         }
+    }
+
+    public function testDailySnapshotPreservesChangesToMissingAndDeletedEmployeesWithoutRevivingThem(): void
+    {
+        $this->db->table('sso_settings')->update(['auto_create' => 1, 'emergency_pegawai_id' => 7, 'provision_unit' => 'A']);
+        $this->directory->sync(fn () => $this->snapshot('old', [
+            ['id' => 'missing', 'nip' => '000000000000000008', 'namaLengkap' => 'Lama', 'status' => 'PINDAH',
+                'unitKerja' => ['code' => 'A']],
+            ['id' => 'explicit', 'nip' => '000000000000000009', 'namaLengkap' => 'Lama', 'status' => 'PINDAH',
+                'unitKerja' => ['code' => 'A']],
+            ['id' => 'retired', 'deleted' => true, 'namaLengkap' => 'Lama', 'unitKerja' => ['code' => 'A']],
+            $this->employee('present'),
+        ]));
+        $this->directory->sync(fn ($path, $query) => $path === 'snapshot'
+            ? $this->snapshot('daily', [$this->employee('present'), ['id' => 'explicit', 'deleted' => true, 'namaLengkap' => 'Snapshot', 'nip' => null]])
+            : match ($query['since']) {
+                'old' => ['nextCursor' => 'mid', 'hasMore' => true, 'data' => [
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'missing', 'unitKerja' => ['code' => 'C'], 'namaLengkap' => 'Baru']],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'explicit', 'unitKerja' => ['code' => 'B'], 'status' => 'CUTI']],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'retired', 'namaLengkap' => null]],
+                ]],
+                'mid' => ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'missing', 'unitKerja' => ['code' => 'B'], 'status' => 'AKTIF']],
+                    ['action' => 'DELETE', 'pegawai' => ['id' => 'missing']],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'explicit', 'deleted' => false, 'namaLengkap' => 'Later', 'nip' => self::NIP]],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'retired', 'deleted' => false, 'unitKerja' => ['code' => null]]],
+                    ['action' => 'CREATE', 'pegawai' => ['nip' => '000000000000000010', 'unitKerja' => ['code' => 'A']] + $this->employee('future')],
+                ]],
+            }, snapshot: true, scheduled: true);
+        $this->assertSame('daily', $this->directory->state()['cursor']);
+        $this->assertSame(1, $this->db->table('pegawai')->countAllResults());
+        $this->assertSame(0, $this->db->table('menara_pegawai')->where('menara_id', 'future')->countAllResults());
+        $missing = $this->row('menara_pegawai', ['menara_id' => 'missing']);
+        $this->assertSame(1, $missing['deleted']);
+        $this->assertSame('AKTIF', $missing['status']);
+        $this->assertSame('Baru', $missing['nama']);
+        $this->assertSame('B', $missing['unit_code']);
+        $explicit = $this->row('menara_pegawai', ['menara_id' => 'explicit']);
+        $this->assertSame(1, $explicit['deleted']);
+        $this->assertSame('CUTI', $explicit['status']);
+        $this->assertSame('Snapshot', $explicit['nama']);
+        $this->assertNull($explicit['nip']);
+        $this->assertSame('B', $explicit['unit_code']);
+        $retired = $this->row('menara_pegawai', ['menara_id' => 'retired']);
+        $this->assertSame(1, $retired['deleted']);
+        $this->assertNull($retired['nama']);
+        $this->assertNull($retired['unit_code']);
+
+        $this->directory->sync(fn () => ['nextCursor' => 'return', 'hasMore' => false, 'data' => [
+            ['action' => 'UPDATE', 'pegawai' => ['id' => 'missing', 'deleted' => false, 'status' => 'AKTIF']],
+            ['action' => 'UPDATE', 'pegawai' => ['id' => 'explicit', 'deleted' => false, 'nip' => '000000000000000009']],
+        ]]);
+        $this->assertSame(0, $this->row('menara_pegawai', ['menara_id' => 'missing'])['deleted']);
+        $this->assertSame(1, $this->db->table('pegawai')->countAllResults());
+    }
+
+    public function testManualSnapshotReplaysMissingEmployeeNipBeforeSparseReturnAndLink(): void
+    {
+        $this->db->table('pegawai')->insert(['id' => 8, 'nip' => '000000000000000008', 'is_admin' => 1]);
+        $this->db->table('sso_settings')->update(['emergency_pegawai_id' => 8]);
+        $present = ['nip' => '000000000000000003'] + $this->employee('present');
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('missing'), $present]));
+        $this->directory->sync(fn ($path) => $path === 'snapshot' ? $this->snapshot('manual', [$present])
+            : ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                ['action' => 'UPDATE', 'pegawai' => ['id' => 'missing', 'nip' => '000000000000000002']],
+                ['action' => 'DELETE', 'pegawai' => ['id' => 'missing']],
+            ]], snapshot: true);
+        $this->assertSame(1, $this->row('menara_pegawai', ['menara_id' => 'missing'])['deleted']);
+        $this->directory->sync(fn () => ['nextCursor' => 'return', 'hasMore' => false, 'data' => [
+            ['action' => 'UPDATE', 'pegawai' => ['id' => 'missing', 'deleted' => false, 'status' => 'AKTIF']],
+        ]]);
+        $this->assertSame(0, $this->directory->link(true));
+        $this->assertNull($this->row('pegawai', ['id' => 7])['menara_id']);
+        $this->assertSame('000000000000000002', $this->row('menara_pegawai', ['menara_id' => 'missing'])['nip']);
+    }
+
+    public function testReplayCannotCountAbsentEmployeesAsPresentForMassMissingGuard(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a'), $this->employee('b'), $this->employee('c')]));
+        $before = $this->directory->state();
+        $this->reject(fn ($path) => $path === 'snapshot' ? $this->snapshot('bad', [$this->employee('a')])
+            : ['nextCursor' => 'bad', 'hasMore' => false, 'data' => [
+                ['action' => 'UPDATE', 'pegawai' => ['id' => 'b', 'nip' => null]],
+                ['action' => 'DELETE', 'pegawai' => ['id' => 'c', 'namaLengkap' => null]],
+            ]], true);
+        $this->assertSame($before, $this->directory->state());
+        $this->assertSame(3, $this->db->table('menara_pegawai')->where('deleted', 0)->countAllResults());
+        $this->assertSame(self::NIP, $this->row('menara_pegawai', ['menara_id' => 'b'])['nip']);
+    }
+
+    public function testSkipHistoryRequiresManualSnapshotInCommandAndDirectory(): void
+    {
+        $command = new MenaraSync(service('logger'), service('commands'));
+        foreach ([['skip-history' => null], ['snapshot' => null, 'skip-history' => 'false']] as $options) {
+            $this->resetStreamFilterBuffer();
+            $this->assertSame(EXIT_ERROR, $command->run($options));
+            $this->assertStringContainsString('--snapshot', $this->getStreamFilterBuffer());
+        }
+        $fetch = fn () => $this->snapshot('invalid', [$this->employee('a')]);
+        foreach ([[false, false], [true, true]] as [$snapshot, $scheduled]) {
+            try {
+                $this->directory->sync($fetch, $snapshot, $scheduled, skipHistory: true);
+                $this->fail('History skipped outside a manual snapshot.');
+            } catch (DomainException) {
+                $this->assertNull($this->directory->state()['cursor']);
+            }
+        }
+    }
+
+    public function testRecoveryOfAbsentEmployeesRequiresCompleteRowsAndDisabledAutomation(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a'), ['nip' => '000000000000000002'] + $this->employee('b')]));
+        $before = $this->row('menara_pegawai', ['menara_id' => 'b']);
+        $snapshot = $this->snapshot('new', [$this->employee('a')]);
+        $this->reject(fn ($path, $query) => $path === 'snapshot' ? $snapshot : match ($query['since']) {
+            'old' => ['nextCursor' => 'mid', 'hasMore' => true, 'data' => [
+                ['action' => 'UPDATE', 'pegawai' => ['id' => 'b', 'nip' => null]],
+            ]],
+            'mid' => throw new RuntimeException('Invalid cursor'),
+        }, true);
+        $this->assertSame('old', $this->directory->state()['cursor']);
+        $this->assertSame($before, $this->row('menara_pegawai', ['menara_id' => 'b']));
+        $this->db->table('menara_sync')->update(['cursor' => null]);
+        $this->reject(fn () => $snapshot, true);
+        foreach ([['auto_create' => 1], ['sync_identity' => 1], []] as $settings) {
+            $this->db->table('sso_settings')->update($settings + ['auto_create' => 0, 'sync_identity' => 0, 'emergency_pegawai_id' => 7]);
+            $data = $settings ? $snapshot : $this->snapshot('new', [['id' => 'a', 'deleted' => true]]);
+            try {
+                $this->directory->sync(fn () => $data, snapshot: true, skipHistory: true);
+                $this->fail('Unsafe recovery accepted.');
+            } catch (DomainException) {
+                $this->assertSame($before, $this->row('menara_pegawai', ['menara_id' => 'b']));
+                $this->assertNull($this->directory->state()['cursor']);
+            }
+        }
+        $this->db->table('menara_sync')->update(['cursor' => 'invalid']);
+        $this->directory->sync(fn ($path) => $path === 'snapshot' ? $snapshot : throw new RuntimeException('Invalid cursor'),
+            snapshot: true, skipHistory: true);
+        $this->assertSame('new', $this->directory->state()['cursor']);
+        $this->assertSame(array_replace($before, ['deleted' => 1]), $this->row('menara_pegawai', ['menara_id' => 'b']));
     }
 
     public function testReappearingSnapshotRestoresTombstoneWithoutClearingUnsentFields(): void

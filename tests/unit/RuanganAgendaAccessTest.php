@@ -1,5 +1,7 @@
 <?php
 
+use App\Controllers\RuanganController;
+use App\Libraries\AccountAccess;
 use App\Models\RuanganModel;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\FeatureTestTrait;
@@ -80,6 +82,49 @@ final class RuanganAgendaAccessTest extends CIUnitTestCase
                 $agenda->assertDontSee($detail);
             }
         }
+    }
+
+    public static function revokedRoomWrites(): iterable
+    {
+        yield 'demotion before creation' => ['create', ['is_admin' => 0]];
+        yield 'suspension before update' => ['update', ['admin_suspended' => 1]];
+        yield 'revocation before deleting an empty room' => ['delete', ['access_version' => 1]];
+    }
+
+    #[DataProvider('revokedRoomWrites')]
+    public function testRoomWriteRechecksAdminAfterIdentityFilter(string $action, array $change): void
+    {
+        session()->set(self::identity(1));
+        (new AccountAccess($this->db))->refresh();
+        $this->assertTrue(session('is_admin'));
+        $rooms = new RuanganModel($this->db);
+        $before = $rooms->orderBy('id')->findAll();
+        $request = service('incomingrequest');
+        $request->setGlobal('post', ['nama_ruangan' => 'Ruang Baru', 'tipe' => 'Online', 'is_active' => '1']);
+        $controller = new RuanganController();
+        $controller->initController($request, service('response'), service('logger'));
+        $this->db->table('pegawai')->where('id', 1)->update($change);
+
+        $response = $action === 'create' ? $controller->create() : $controller->{$action}(3);
+
+        $this->assertSame(302, $response->getStatusCode());
+        $this->assertSame($before, $rooms->orderBy('id')->findAll());
+        $this->assertNotEmpty(session()->getFlashdata('error'));
+        $this->assertNull(session()->getFlashdata('success'));
+        $this->assertSame(0, $this->db->transDepth);
+    }
+
+    public function testCurrentAdminCanCreateAndDeleteAnUnusedRoom(): void
+    {
+        $this->postAsAdmin('/ruangan/create', [
+            'nama_ruangan' => 'Ruang Baru', 'tipe' => 'Online', 'is_active' => '1',
+        ])->assertSessionHas('success');
+        $rooms = new RuanganModel($this->db);
+        $created = $rooms->where('nama_ruangan', 'Ruang Baru')->first();
+        $this->assertSame('Online', $created['tipe']);
+        $this->assertTrue(bool_val($created['is_active']));
+        $this->postAsAdmin('/ruangan/delete/' . $created['id'])->assertSessionHas('success');
+        $this->assertNull($rooms->find($created['id']));
     }
 
     public function testRoomCanKeepItsNameWhenDeactivatedWithoutRemovingBookings(): void

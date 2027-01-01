@@ -447,6 +447,22 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->assertCount(2, $this->bookings->getDailyAgenda('2025-12-09'));
     }
 
+    public function testHandoverListRequiresAnExactActiveDirectoryStatus(): void
+    {
+        $start = new DateTimeImmutable('+4 days noon');
+        $id = $this->booking($start);
+        $this->db->table('pegawai')->where('id', 1)->update(['menara_id' => 'm-1']);
+        $this->db->table('menara_pegawai')->insert(['menara_id' => 'm-1']);
+        $access = new AccountAccess($this->db);
+        $settings = $access->settings();
+        foreach (['AKTIF', 'CUTI', 'aktif', 'AKTIF ', 'cuti', 'CUTI ', null] as $status) {
+            $this->db->table('menara_pegawai')->where('menara_id', 'm-1')->update(['status' => $status]);
+            $candidates = $this->bookings->handoverCandidates(date('Y-m-d H:i:s'), $settings)->get()->getResultArray();
+            $this->assertSame(AccountAccess::canUseApp($access->employee(1), $settings) ? [] : [$id],
+                array_column($candidates, 'id'), var_export($status, true));
+        }
+    }
+
     public function testHandoverRejectsStaleOrActiveOwnersAndPreservesCreatorAndGroupNotice(): void
     {
         $this->db->query("INSERT INTO pegawai (id,nama,username,is_active,no_hp) VALUES "

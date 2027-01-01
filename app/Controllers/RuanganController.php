@@ -45,7 +45,11 @@ class RuanganController extends Controller
             'is_active' => bool_val($this->request->getPost('is_active'))
         ];
 
-        if ($this->ruanganModel->insert($data) === false) {
+        $created = $this->ruanganModel->writeAsAdmin(
+            (int) session('pegawai_id'),
+            fn (): bool => $this->ruanganModel->insert($data, false),
+        );
+        if (!$created) {
             $errors = array_intersect_key($this->ruanganModel->errors(), $data);
             return redirect()->to('/ruangan')
                 ->with('error', $errors ? implode(' ', $errors) : 'Gagal menyimpan data ruangan')
@@ -89,7 +93,11 @@ class RuanganController extends Controller
             'is_active' => bool_val($this->request->getPost('is_active'))
         ];
 
-        if (!$this->ruanganModel->update($ruangan['id'], $data)) {
+        $updated = $this->ruanganModel->writeAsAdmin(
+            (int) session('pegawai_id'),
+            fn (): bool => $this->ruanganModel->update($ruangan['id'], $data),
+        );
+        if (!$updated) {
             $errors = array_intersect_key($this->ruanganModel->errors(), $data);
             return redirect()->to('/ruangan/edit/' . $ruangan['id'])
                 ->with('error', $errors ? implode(' ', $errors) : 'Gagal memperbarui data ruangan')
@@ -118,7 +126,10 @@ class RuanganController extends Controller
         }
 
         try {
-            $deleted = $this->ruanganModel->delete($id);
+            $deleted = $this->ruanganModel->writeAsAdmin(
+                (int) session('pegawai_id'),
+                fn (): bool => $this->ruanganModel->delete($id),
+            );
         } catch (DatabaseException $e) {
             // A booking can reference the room after the precheck.
             log_message('error', 'Could not delete room {id}: {message}', ['id' => $id, 'message' => $e->getMessage()]);

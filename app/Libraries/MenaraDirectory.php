@@ -19,8 +19,11 @@ final class MenaraDirectory
             ?? throw new RuntimeException('Status sinkronisasi belum tersedia.');
     }
 
-    public function sync(?callable $fetch = null, bool $snapshot = false, bool $scheduled = false): void
+    public function sync(?callable $fetch = null, bool $snapshot = false, bool $scheduled = false, bool $skipHistory = false): void
     {
+        if ($skipHistory && (!$snapshot || $scheduled)) {
+            throw new DomainException('--skip-history hanya untuk pemulihan manual dengan --snapshot.');
+        }
         $state = $this->state();
         $revision = (int) $state['revision'];
         $snapshot = $snapshot || $state['cursor'] === null;
@@ -33,8 +36,8 @@ final class MenaraDirectory
             $fetch ??= MenaraClient::configured();
             if ($snapshot) {
                 [$cursor, $records] = MenaraPages::snapshot($fetch);
-                $departures = $this->reconcileSnapshot($fetch, $state['cursor'], $scheduled, $records);
-                $this->commitPage($revision, $cursor, $records, true, $state['requested_at'], $runId, $departures);
+                [$departures, $patches] = $this->reconcileSnapshot($fetch, $state['cursor'], $scheduled, $skipHistory, $records);
+                $this->commitPage($revision, $cursor, $records, true, $state['requested_at'], $runId, $departures, $patches, $skipHistory);
             } else {
                 foreach (MenaraPages::changes($fetch, $state['cursor']) as [$cursor, $records, $last, $departures]) {
                     $this->commitPage($revision++, $cursor, $records, false, $state['requested_at'], $last ? $runId : null, $departures);
@@ -46,36 +49,51 @@ final class MenaraDirectory
         }
     }
 
-    private function reconcileSnapshot(callable $fetch, ?string $previous, bool $scheduled, array &$records): array
+    private function reconcileSnapshot(callable $fetch, ?string $previous, bool $scheduled, bool $skipHistory, array &$records): array
     {
         // Keep the original omissions across pages: later changes win, even when the value is null.
         $fields = ['status' => true, 'nip' => true, 'nama' => true, 'unit_code' => true];
         $missing = [];
         foreach ($records as $id => $record) {
-            if ($record['deleted']) {
-                continue;
-            }
             $omitted = array_diff_key($fields, $record);
-            if (isset($omitted['status'])) {
-                // A live snapshot with an explicit status takes precedence over a historical delete.
+            if (!$record['deleted'] && isset($omitted['status'])) {
+                // Only a live row without status needs history to decide deletion.
                 $omitted['deleted'] = true;
             }
             if ($omitted) {
                 $missing[$id] = $omitted;
             }
         }
-        if ($previous === null) {
-            if ($missing && $this->db->table('menara_pegawai')->select('menara_id')->get(1)->getRowArray() !== null) {
-                throw new RuntimeException('Snapshot tanpa cursor sebelumnya memerlukan status, NIP, nama dan unit lengkap.');
+        if ($skipHistory) {
+            if ($missing) {
+                throw new DomainException('--skip-history memerlukan status, NIP, nama dan unit lengkap pada setiap baris snapshot.');
             }
-            return [];
-        }
-        if (!$scheduled && !$missing) {
-            return [];
+            return [[], []];
         }
 
-        // History can extend past the snapshot. Never advance to a changes cursor here.
-        $departures = [];
+        // Include prior tombstones: a later return may omit any of their identity fields.
+        $absent = [];
+        $known = $this->db->table('menara_pegawai')->select('menara_id')->get();
+        $populated = false;
+        while ($row = $known->getUnbufferedRow('array')) {
+            $populated = true;
+            if (!isset($records[$row['menara_id']])) {
+                $absent[$row['menara_id']] = true;
+            }
+        }
+        $known->freeResult();
+        if (!$scheduled && !$missing && !$absent) {
+            return [[], []];
+        }
+        if ($previous === null) {
+            if ($populated && ($missing || $absent)) {
+                throw new RuntimeException('Snapshot sebagian memerlukan cursor sebelumnya.');
+            }
+            return [[], []];
+        }
+
+        // History can extend past the snapshot. Never add new IDs or advance to a changes cursor here.
+        $departures = $patches = [];
         foreach (MenaraPages::changes($fetch, $previous) as [, $changes, , $exits]) {
             $departures += $exits;
             foreach ($changes as $id => $change) {
@@ -83,10 +101,15 @@ final class MenaraDirectory
                     foreach (array_intersect_key($change, $missing[$id]) as $field => $value) {
                         $records[$id][$field] = $value;
                     }
+                } elseif (isset($absent[$id])) {
+                    $values = array_intersect_key($change, $fields);
+                    if ($values) {
+                        $patches[$id] = $values + ($patches[$id] ?? ['menara_id' => $change['menara_id']]);
+                    }
                 }
             }
         }
-        return $departures;
+        return [$departures, $patches];
     }
 
     private function commitPage(
@@ -97,10 +120,16 @@ final class MenaraDirectory
         ?string $requestedAt,
         ?int $completedRun,
         array $departures = [],
+        array $patches = [],
+        bool $skipHistory = false,
     ): void {
-        $this->transaction(function () use ($revision, $cursor, $records, $snapshot, $requestedAt, $completedRun, $departures) {
+        $this->transaction(function () use ($revision, $cursor, $records, $snapshot, $requestedAt, $completedRun, $departures, $patches, $skipHistory) {
             $access = new AccountAccess($this->db);
             $settings = $access->settings(true);
+            $automated = $settings['auto_create'] || $settings['sync_identity'];
+            if ($skipHistory && $automated) {
+                throw new DomainException('Matikan otomatisasi akun Menara sebelum memakai --skip-history.');
+            }
             $state = ['revision' => $revision + 1, 'cursor' => $cursor];
             if ($completedRun !== null) {
                 $state['last_sync_at'] = date('Y-m-d H:i:s');
@@ -120,6 +149,8 @@ final class MenaraDirectory
                 $before = $this->revoked($access);
                 if ($snapshot) {
                     $this->markMissing($records);
+                    // Patches never count towards snapshot coverage or change the deletion marker.
+                    $this->store($patches);
                 }
                 $this->store($records);
                 $after = $this->revoked($access);
@@ -128,8 +159,7 @@ final class MenaraDirectory
             }
 
             if ($completedRun !== null) {
-                $message = 'Direktori diperbarui.';
-                $automated = $settings['auto_create'] || $settings['sync_identity'];
+                $message = $skipHistory ? 'Pemulihan tanpa riwayat. Periksa akun sebelum mengaktifkan otomatisasi.' : 'Direktori diperbarui.';
                 if ($automated || $records || $departures) {
                     $plan = new MenaraProvisioning($this->db, $settings);
                     if ($automated) {
