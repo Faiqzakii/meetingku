@@ -48,6 +48,23 @@ final class PegawaiLifecycleTest extends CIUnitTestCase
         $this->withSession(session()->get())->get('auth/login')->assertRedirectTo(base_url('meeting/calendar'));
     }
 
+    public function testSignedInTabsShareOneChannelOnlyUntilIdentityIsCleared(): void
+    {
+        $this->withSession($this->adminSession())->get('pegawai/edit/2')->assertStatus(200);
+        $channel = session('csrf_channel');
+        $this->assertNotEmpty($channel);
+        $this->withSession()->get('pegawai/edit/1')->assertStatus(200);
+        $this->assertSame($channel, session('csrf_channel'));
+
+        $this->db->table('pegawai')->where('id', 1)->update(['password' => password_hash('sandi-baru', PASSWORD_BCRYPT, ['cost' => 4])]);
+        $this->withSession()->get('login')->assertStatus(200);
+        $this->assertNull(session('csrf_channel'));
+        $this->submit('auth/login', ['username' => 'admin-uji', 'password' => 'sandi-baru'])->assertRedirect();
+        $this->withSession()->get('pegawai/edit/2')->assertStatus(200);
+        $this->assertNotEmpty(session('csrf_channel'));
+        $this->assertNotSame($channel, session('csrf_channel'));
+    }
+
     public function testUnboundSessionMustLogInAgain(): void
     {
         $legacy = $this->adminSession();

@@ -960,7 +960,7 @@
                             </a>
                         <?php endif; ?>
                         <form method="post" action="<?= site_url('logout') ?>" role="none">
-                            <?= csrf_field() ?>
+                            <?= csrf_field('logoutCsrf') ?>
                             <button type="submit" role="menuitem" class="danger">
                                 <i class="fas fa-sign-out-alt" aria-hidden="true"></i> Keluar
                             </button>
@@ -1007,6 +1007,40 @@
 <main class="page" id="main">
     <?= $this->renderSection('content') ?>
 </main>
+
+<?php if ($loggedIn && config('Security')->tokenRandomize): ?>
+<?php
+    $csrfChannel = session('csrf_channel');
+    if ($csrfChannel === null) {
+        $csrfChannel = bin2hex(random_bytes(16));
+        session()->set('csrf_channel', $csrfChannel);
+    }
+?>
+<script>
+(() => {
+    if (typeof BroadcastChannel !== 'function') return;
+    const csrf = document.getElementById('logoutCsrf');
+    let channel;
+    try {
+        channel = new BroadcastChannel('meetingku:<?= $csrfChannel ?>');
+    } catch {
+        return; // Browser policy may block cross-tab messaging.
+    }
+    channel.onmessage = ({ origin, data }) => {
+        if (origin !== location.origin || typeof data !== 'string' || !/^[a-f0-9]{64}$/.test(data)) return;
+        for (const field of document.getElementsByName(csrf.name)) {
+            if (field.type === 'hidden' && field.form?.method === 'post' && new URL(field.form.action).origin === location.origin) {
+                field.value = data;
+            }
+        }
+    };
+    <?php if (isset($actionResult) || isset($handoverError)): ?>
+    // Only a consumed meeting receipt confirms a rotation. Share the masked field, never the cookie.
+    channel.postMessage(csrf.value);
+    <?php endif; ?>
+})();
+</script>
+<?php endif; ?>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js" defer integrity="sha384-ka7Sk0Gln4gmtz2MlQnikT1wXgYsOg+OMhuP+IlRH9sENBO0LRn5q+8nbTov4+1p" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
