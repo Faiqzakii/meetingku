@@ -39,12 +39,12 @@ final readonly class SsoSettings
             ->orderBy('id', 'DESC')->get(1)->getRowArray();
 
         $directory = new MenaraDirectory($this->db);
-        $units = $this->units();
-        $options = array_intersect_key($settings, array_flip(['auto_create', 'sync_identity', 'provision_unit']));
+        $options = ['sync_identity' => (int) $settings['sync_identity']];
         $preview = $previewError = null;
         if (($query['simulate'] ?? null) === '1') {
             try {
-                $options = $this->options($query, $units);
+                self::rejectLegacyOptions($query);
+                $options = $this->options($query);
                 $preview = (new MenaraProvisioning($this->db, $options + $settings))->preview($options, $settings, $sync);
             } catch (DomainException $e) {
                 $previewError = $e->getMessage();
@@ -64,8 +64,7 @@ final readonly class SsoSettings
             'replacements' => $replacements,
             'conflicts' => $conflicts,
             'options' => $options,
-            'automated' => $settings['auto_create'] || $settings['sync_identity'],
-            'units' => $units,
+            'automated' => (bool) $settings['sync_identity'],
             'preview' => $preview,
             'previewError' => $previewError,
             'activity' => $directory->activity(),
@@ -99,7 +98,7 @@ final readonly class SsoSettings
 
     public function change(#[\SensitiveParameter] array $input, int $actor): string
     {
-        if (!$this->db->transBegin()) {
+        if ($this->db->transDepth !== 0 || !$this->db->transBegin()) {
             throw new DatabaseException('Transaksi pengaturan SSO tidak tersedia.');
         }
         $committed = false;
@@ -109,13 +108,15 @@ final readonly class SsoSettings
             if (!$this->access->lockedAdmin($settings, $actor)) {
                 throw new DomainException('Akses admin sudah berubah. Masuk kembali untuk melanjutkan.');
             }
+            self::rejectLegacyOptions($input);
             $action = $input['action'] ?? null;
             $message = match ($action) {
                 'enable', 'disable' => $this->toggle($settings, $action === 'enable'),
                 'resolve' => $this->resolve(self::positiveId($input['conflict_id'] ?? null)),
                 'automation' => $this->automation($settings, $input),
                 'request_sync' => $this->requestSync(),
-                'link', 'replace' => $this->link($settings, $input, $actor),
+                'add_menara' => $this->add($settings, $input, $actor),
+                'link', 'link_menara', 'replace' => $this->link($settings, $input, $actor),
                 'unlink', 'activate', 'deactivate', 'emergency' => $this->employeeChange($settings, $input, $actor),
                 default => throw new DomainException('Pilih tindakan yang tersedia.'),
             };
@@ -128,6 +129,7 @@ final readonly class SsoSettings
         } finally {
             if (!$committed) {
                 $this->db->transRollback();
+                $this->db->resetTransStatus();
             }
         }
     }
@@ -135,7 +137,7 @@ final readonly class SsoSettings
     private static function positiveId(mixed $value): int
     {
         $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        if ($id === false) {
+        if ($id === false || ($value !== $id && $value !== (string) $id)) {
             throw new DomainException('Pilihan tidak valid. Muat ulang halaman.');
         }
 
@@ -157,41 +159,26 @@ final readonly class SsoSettings
         return $enabled ? 'SSO aktif. Gunakan Accounts untuk masuk.' : 'SSO nonaktif. Login lokal tersedia kembali.';
     }
 
-    private function units(): array
+    private static function rejectLegacyOptions(array $input): void
     {
-        // MySQL's default collation can collapse distinct codes that differ in case or trailing spaces.
-        $column = $this->db->DBDriver === 'MySQLi' ? 'CAST(unit_code AS BINARY) AS unit_code' : 'unit_code';
-        return array_column($this->db->table('menara_pegawai')->distinct()->select($column, false)
-            ->where('deleted', 0)->where('unit_code IS NOT NULL')->orderBy('unit_code')->get()->getResultArray(), 'unit_code');
+        if (array_intersect(['auto_create', 'provision_scope', 'provision_unit'], array_keys($input))) {
+            throw new DomainException('Formulir sudah berubah. Muat ulang halaman. Tambahkan pegawai satu per satu di Manajemen Pengguna.');
+        }
     }
 
-    private function options(array $input, ?array $units = null): array
+    private function options(array $input): array
     {
-        foreach (['auto_create', 'sync_identity'] as $key) {
-            if (!in_array($input[$key] ?? '0', ['0', '1'], true)) {
-                throw new DomainException('Pilihan otomatisasi tidak valid.');
-            }
+        $sync = array_key_exists('sync_identity', $input) ? $input['sync_identity'] : '0';
+        if (!in_array($sync, ['0', '1'], true)) {
+            throw new DomainException('Pilihan pembaruan identitas tidak valid.');
         }
-        $create = ($input['auto_create'] ?? '0') === '1';
-        $scope = $input['provision_scope'] ?? '';
-        $unit = null;
-        if ($create && $scope !== 'all') {
-            $unit = is_string($scope) && str_starts_with($scope, 'unit:') ? substr($scope, 5) : '';
-            if ($unit === '' || !in_array($unit, $units ?? $this->units(), true)) {
-                throw new DomainException('Pilih kode unit atau seluruh direktori untuk membuat akun baru.');
-            }
-        }
-        return [
-            'auto_create' => (int) $create,
-            'sync_identity' => (int) (($input['sync_identity'] ?? '0') === '1'),
-            'provision_unit' => $unit,
-        ];
+        return ['sync_identity' => (int) $sync];
     }
 
     private function automation(array $settings, array $input): string
     {
         $options = $this->options($input);
-        $enabled = $options['auto_create'] || $options['sync_identity'];
+        $enabled = $options['sync_identity'];
         if ($enabled) {
             $directory = new MenaraDirectory($this->db);
             $plan = new MenaraProvisioning($this->db, $options + $settings);
@@ -205,7 +192,7 @@ final readonly class SsoSettings
             $directory->request();
         }
         $this->db->table('sso_settings')->where('id', 1)->update($options);
-        return $enabled ? 'Pilihan disimpan. Penjadwal Menara akan menyinkronkan akun.'
+        return $enabled ? 'Pilihan disimpan. Penjadwal Menara akan memperbarui identitas akun tertaut.'
             : 'Otomatisasi dimatikan. Akun dan pemeriksaan status Menara tetap berlaku.';
     }
 
@@ -278,17 +265,43 @@ final readonly class SsoSettings
         return [$available, $replacements];
     }
 
-    private function link(array $settings, array $input, int $actor): string
+    private function requireEmergency(array $settings): int
     {
-        $id = self::positiveId($input['pegawai_id'] ?? null);
         $emergencyId = (int) $settings['emergency_pegawai_id'];
-        $emergency = $emergencyId ? $this->access->employee($emergencyId, true) : null;
+        $emergency = $emergencyId > 0 ? $this->access->employee($emergencyId, true) : null;
         if (!$emergency || !AccountAccess::isEmergency($emergency, $settings)) {
             throw new DomainException('Tetapkan admin darurat lokal yang aktif tanpa tautan Menara terlebih dahulu.');
         }
+        return $emergencyId;
+    }
+
+    private function add(array $settings, array $input, int $actor): string
+    {
+        $this->requireEmergency($settings);
+        $person = (new MenaraMembership($this->db))->confirm($input, $actor, $settings);
+        $now = date('Y-m-d H:i:s');
+        // The required password must remain unusable even after rolling back the SSO-only column.
+        if (!$this->db->table('pegawai')->insert($person + [
+            'username' => $person['nip'], 'password' => '!', 'is_admin' => false, 'is_active' => 1, 'sso_only' => 1,
+            'created_at' => $now, 'updated_at' => $now,
+        ]) || $this->db->affectedRows() !== 1) {
+            throw new DatabaseException('Penambahan akun Menara gagal.');
+        }
+        return 'Pegawai ditambahkan. Akun ini hanya dapat masuk melalui SSO.';
+    }
+
+    private function link(array $settings, array $input, int $actor): string
+    {
+        $id = self::positiveId($input['pegawai_id'] ?? null);
+        $emergencyId = $this->requireEmergency($settings);
         $employee = $this->access->lockForLink($id);
         if (!$employee || $id === $emergencyId || !AccountAccess::validNip($employee['nip'])) {
             throw new DomainException('Pilih akun selain admin darurat dengan NIP 18 digit.');
+        }
+        if ($input['action'] === 'link_menara') {
+            (new MenaraMembership($this->db))->confirm($input, $actor, $settings, $id);
+        } elseif ($input['action'] === 'link' && (isset($input['revision']) || isset($input['return_to']))) {
+            throw new DomainException('Periksa ulang tautan di Pengaturan SSO.');
         }
         [$available, $replacements] = $this->linkOptions([$employee], $settings, $employee['nip']);
         $replace = $input['action'] === 'replace';

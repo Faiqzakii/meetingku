@@ -15,13 +15,14 @@ final class SafeDebugToolbar extends DebugToolbar
             return;
         }
         $path = trim($request->getPath(), '/');
-        if (in_array($path, ['login', 'auth/login', 'logout', 'sso/start', 'sso/callback', 'admin/sso'], true)) {
+        if (in_array($path, ['login', 'auth/login', 'logout', 'sso/start', 'sso/callback', 'admin/sso', 'pegawai'], true)) {
             $response->noCache()->setHeader('Referrer-Policy', 'no-referrer');
             return;
         }
 
         // CI's toolbar writes GET, POST, Location and the entire session to disk, even on redirects.
-        if (isset($_SESSION['sso_transaction']) || isset($_SESSION['sso_id_token']) || $request->getPost('password') !== null) {
+        if (isset($_SESSION['sso_transaction']) || isset($_SESSION['sso_id_token']) || isset($_SESSION['menara_selection'])
+            || $request->getPost('password') !== null) {
             return;
         }
 

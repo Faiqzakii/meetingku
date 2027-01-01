@@ -29,7 +29,6 @@
     .sso-settings .sync-options { display: grid; gap: 12px; margin-block: 16px; }
     .sync-options label { cursor: pointer; }
     .sync-options input[type=checkbox] { width: 18px; height: 18px; vertical-align: middle; margin-right: 6px; }
-    .sync-options .field { width: min(100%, 440px); }
     .sso-settings summary { cursor: pointer; font-weight: 600; padding-block: 12px; }
     .sso-settings .sync-counts { max-width: 560px; padding: 0; list-style: none; }
     .sync-counts li { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding-block: 6px; }
@@ -96,8 +95,9 @@
     </section>
 
     <section class="card card-section" id="otomatisasi">
-        <h2>Otomatisasi akun Menara: <?= $automated ? 'aktif' : 'nonaktif' ?></h2>
-        <p class="page-subtitle">Simulasikan pilihan di bawah sebelum menyimpan. Peran, blokir manual, kontak dan preferensi tetap di MeetingKu.</p>
+        <h2>Pembaruan identitas otomatis: <?= $automated ? 'aktif' : 'nonaktif' ?></h2>
+        <p class="page-subtitle">Sinkronisasi hanya memperbarui akun yang sudah tertaut. Tidak ada penambahan otomatis. Untuk memilih pegawai, buka <a href="<?= site_url('pegawai') ?>">Manajemen Pengguna</a> → Tambah dari Menara.</p>
+        <p class="page-subtitle">Peran, blokir manual, kontak dan preferensi tetap diatur di MeetingKu. Status Menara tetap menentukan akses meski pembaruan identitas nonaktif.</p>
         <?php if ($activity['warning']): ?>
             <p role="alert"><?= esc($activity['warning']) ?></p>
         <?php endif; ?>
@@ -105,19 +105,6 @@
             <p role="status">Menunggu penjadwal sejak <?= esc($activity['requestedAt']) ?>.</p>
         <?php endif; ?>
         <form class="sync-options" method="get" action="<?= $url ?>#otomatisasi">
-            <label><input type="checkbox" name="auto_create" value="1" <?= $options['auto_create'] ? 'checked' : '' ?>>Buat akun khusus SSO untuk pegawai baru berstatus AKTIF atau CUTI</label>
-            <div class="field">
-                <?php $scope = !$options['auto_create'] ? '' : ($options['provision_unit'] === null ? 'all' : 'unit:' . $options['provision_unit']); ?>
-                <label class="field-label" for="provision_scope">Cakupan pembuatan akun baru</label>
-                <select class="input" id="provision_scope" name="provision_scope">
-                    <option value="">Pilih cakupan</option>
-                    <?php foreach ($units as $unit): ?>
-                        <option value="unit:<?= esc($unit, 'attr') ?>" <?= $scope === 'unit:' . $unit ? 'selected' : '' ?>>Unit <?= esc($unit) ?></option>
-                    <?php endforeach; ?>
-                    <option value="all" <?= $scope === 'all' ? 'selected' : '' ?>>Seluruh direktori, termasuk pegawai tanpa kode unit</option>
-                </select>
-                <span class="field-help">Cakupan hanya membatasi akun baru. Tinjau akses akun lama jika pegawai berganti unit.</span>
-            </div>
             <label><input type="checkbox" name="sync_identity" value="1" <?= $options['sync_identity'] ? 'checked' : '' ?>>Perbarui nama dan NIP seluruh akun tertaut dari Menara</label>
             <div><button type="submit" class="btn btn-secondary" name="simulate" value="1">Simulasikan perubahan</button></div>
         </form>
@@ -133,27 +120,19 @@
             <p class="alert alert-danger" role="alert"><?= esc($previewError) ?></p>
         <?php elseif ($preview !== null): ?>
             <h2>Hasil simulasi</h2>
-            <p>Belum ada perubahan. Pembuatan akun: <?= $options['auto_create'] ? ($scope === 'all' ? 'seluruh direktori' : 'unit ' . esc($options['provision_unit'])) : 'nonaktif' ?>.
-                Pembaruan identitas: <?= $options['sync_identity'] ? 'aktif' : 'nonaktif' ?>.</p>
+            <p>Belum ada perubahan. Pembaruan identitas: <?= $options['sync_identity'] ? 'aktif' : 'nonaktif' ?>.</p>
             <ul class="sync-counts">
                 <?php foreach ($preview['counts'] as $label => $count): ?>
                     <li><span><?= esc($label) ?></span><strong><?= (int) $count ?></strong></li>
                 <?php endforeach; ?>
             </ul>
-            <?php if ($preview['changes']): ?>
-                <details><summary>Calon akun baru (maksimal 20)</summary><ul>
-                    <?php foreach ($preview['changes'] as $row): ?><li><?= esc($row['nama'] . ' · ' . $row['nip']) ?></li><?php endforeach; ?>
-                </ul></details>
-            <?php endif; ?>
             <?php if (!$preview['ready']): ?>
                 <p role="alert">Siapkan snapshot dan admin darurat sebelum aktivasi.</p>
-            <?php elseif ($options['auto_create'] || $options['sync_identity']): ?>
+            <?php elseif ($options['sync_identity']): ?>
                 <form class="sso-form" id="approveAutomation" method="post" action="<?= $url ?>">
                     <?= csrf_field() ?>
                     <input type="hidden" name="preview" value="<?= esc($preview['token'], 'attr') ?>">
-                    <input type="hidden" name="auto_create" value="<?= (int) $options['auto_create'] ?>">
-                    <input type="hidden" name="sync_identity" value="<?= (int) $options['sync_identity'] ?>">
-                    <input type="hidden" name="provision_scope" value="<?= esc($scope, 'attr') ?>">
+                    <input type="hidden" name="sync_identity" value="1">
                     <button type="submit" class="btn btn-primary" name="action" value="automation">Terapkan pilihan simulasi</button>
                 </form>
             <?php endif; ?>
@@ -161,7 +140,7 @@
         <?php if ($automated): ?>
             <form class="sso-form" method="post" action="<?= $url ?>">
                 <?= csrf_field() ?>
-                <button type="submit" class="btn btn-secondary" name="action" value="automation">Matikan otomatisasi</button>
+                <button type="submit" class="btn btn-secondary" name="action" value="automation">Matikan pembaruan identitas</button>
             </form>
         <?php endif; ?>
         <details>

@@ -3,6 +3,7 @@
 use App\Commands\MenaraScheduler;
 use App\Commands\MenaraSync;
 use App\Database\Migrations\AddAccountsSso;
+use App\Database\Migrations\DisableMenaraAutoCreation;
 use App\Libraries\AccountAccess;
 use App\Libraries\MenaraClient;
 use App\Libraries\MenaraDirectory;
@@ -70,6 +71,24 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertFalse($this->db->tableExists('menara_sync'));
         $this->migration->up();
         $this->assertNull($this->row('pegawai', ['id' => 7])['menara_id']);
+    }
+
+    public function testUpgradeAndRollbackKeepCreationOffWithoutChangingAccountsOrOtherSettings(): void
+    {
+        require_once APPPATH . 'Database/Migrations/2027-01-01-000001_DisableMenaraAutoCreation.php';
+        $migration = new DisableMenaraAutoCreation(new Forge($this->db));
+        $this->db->table('pegawai')->insert([
+            'id' => 8, 'menara_id' => 'linked', 'sso_only' => 1, 'is_active' => 0, 'password' => '!',
+            'is_admin' => 1, 'admin_suspended' => 1, 'no_hp' => '0812345', 'terima_notif_zoom' => 1,
+        ]);
+        $accounts = $this->db->table('pegawai')->orderBy('id')->get()->getResultArray();
+        $settings = ['enabled' => 1, 'sync_identity' => 1, 'emergency_pegawai_id' => 7];
+        foreach (['up', 'down'] as $direction) {
+            $this->db->table('sso_settings')->update($settings + ['auto_create' => 1, 'provision_unit' => 'A']);
+            $migration->{$direction}();
+            $this->assertEquals($settings + ['id' => 1, 'auto_create' => 0, 'provision_unit' => null], $this->row('sso_settings'));
+            $this->assertSame($accounts, $this->db->table('pegawai')->orderBy('id')->get()->getResultArray());
+        }
     }
 
     public function testSnapshotPinsCursorAndMarksOnlyMissingEmployeesWithoutLinkingAnyone(): void
@@ -255,7 +274,7 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame($before, $this->row('menara_pegawai', ['menara_id' => 'b']));
         $this->db->table('menara_sync')->update(['cursor' => null]);
         $this->reject(fn () => $snapshot, true);
-        foreach ([['auto_create' => 1], ['sync_identity' => 1], []] as $settings) {
+        foreach ([['sync_identity' => 1], []] as $settings) {
             $this->db->table('sso_settings')->update($settings + ['auto_create' => 0, 'sync_identity' => 0, 'emergency_pegawai_id' => 7]);
             $data = $settings ? $snapshot : $this->snapshot('new', [['id' => 'a', 'deleted' => true]]);
             try {
@@ -266,6 +285,7 @@ final class MenaraTest extends CIUnitTestCase
                 $this->assertNull($this->directory->state()['cursor']);
             }
         }
+        $this->db->table('sso_settings')->update(['auto_create' => 1]);
         $this->db->table('menara_sync')->update(['cursor' => 'invalid']);
         $this->directory->sync(fn ($path) => $path === 'snapshot' ? $snapshot : throw new RuntimeException('Invalid cursor'),
             snapshot: true, skipHistory: true);
@@ -299,7 +319,7 @@ final class MenaraTest extends CIUnitTestCase
         }
     }
 
-    public function testAutomaticProvisioningCreatesSsoOnlyUsersAndPreservesMeetingKuOwnedFields(): void
+    public function testIdentitySyncOnlyUpdatesExistingLinksEvenWithLegacyCreationEnabled(): void
     {
         $this->db->table('sso_settings')->where('id', 1)->update([
             'auto_create' => 1, 'sync_identity' => 1, 'emergency_pegawai_id' => 7, 'provision_unit' => 'A',
@@ -318,12 +338,9 @@ final class MenaraTest extends CIUnitTestCase
                 'unitKerja' => ['code' => 'B']],
         ];
         $this->directory->sync(fn () => $this->snapshot('v1', $rows));
-        $first = $this->row('pegawai', ['menara_id' => 'new']);
+        $this->assertSame(2, $this->db->table('pegawai')->countAllResults());
         $this->directory->sync(fn () => $this->snapshot('v2', $rows), true);
         $linked = $this->row('pegawai', ['id' => 8]);
-        $generated = $this->row('pegawai', ['menara_id' => 'new']);
-        $this->assertSame($first, $generated);
-        $this->assertNull($generated['no_hp']);
         $this->assertSame('000000000000000010', $linked['nip']);
         $this->assertSame('local-hash', $linked['password']);
         $this->assertSame(1, $linked['terima_notif_zoom']);
@@ -332,19 +349,18 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame('Nama Resmi', $linked['nama']);
         $this->assertSame('62800000008', $linked['no_hp']);
         $this->assertSame(1, $linked['is_admin']);
-        $this->assertSame('Pegawai Baru', $generated['nama']);
-        $this->assertSame('000000000000000009', $generated['nip']);
-        $this->assertSame('000000000000000009', $generated['username']);
-        $this->assertSame(1, $generated['sso_only']);
-        $this->assertSame(0, $generated['is_admin']);
-        $this->assertSame(1, $generated['is_active']);
-        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+        $this->assertSame(2, $this->db->table('pegawai')->countAllResults());
+        $this->assertSame(3, $this->db->table('menara_pegawai')->countAllResults());
     }
 
-    public function testConflictingNipChangeAndTakenUsernameDoNotBlockOtherEmployees(): void
+    public function testConflictingNipChangeDoesNotBlockOtherLinksOrLogUnrelatedConflicts(): void
     {
         $this->db->table('sso_settings')->update(['auto_create' => 1, 'sync_identity' => 1, 'emergency_pegawai_id' => 7]);
         $this->db->table('pegawai')->where('id', 7)->update(['username' => '000000000000000004']);
+        $this->db->table('pegawai')->insertBatch([
+            ['id' => 8, 'menara_id' => 'linked', 'nip' => '000000000000000002'],
+            ['id' => 9, 'menara_id' => 'other', 'nip' => '000000000000000003'],
+        ]);
         $this->directory->sync(fn () => $this->snapshot('v1', [
             ['nip' => '000000000000000002'] + $this->employee('linked'),
             ['nip' => '000000000000000003'] + $this->employee('other'),
@@ -355,17 +371,31 @@ final class MenaraTest extends CIUnitTestCase
             ['action' => 'UPDATE', 'pegawai' => ['id' => 'other', 'namaLengkap' => 'Nama Baru']],
             ['action' => 'CREATE', 'pegawai' => ['nip' => '000000000000000004'] + $this->employee('taken')],
             ['action' => 'CREATE', 'pegawai' => ['nip' => '000000000000000005'] + $this->employee('valid')],
+            ['action' => 'CREATE', 'pegawai' => ['nip' => '000000000000000004'] + $this->employee('duplicate')],
+            ['action' => 'CREATE', 'pegawai' => ['id' => 'missing', 'status' => 'AKTIF']],
         ]]);
         $this->assertSame($before, $this->row('pegawai', ['menara_id' => 'linked']));
         $this->assertSame('Nama Baru', $this->row('pegawai', ['menara_id' => 'other'])['nama']);
         $this->assertSame(0, $this->db->table('pegawai')->where('menara_id', 'taken')->countAllResults());
-        $this->assertSame('000000000000000005', $this->row('pegawai', ['menara_id' => 'valid'])['username']);
-        $this->assertSame(['linked', 'taken'], array_column(
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+        $this->assertSame(['linked'], array_column(
             $this->db->table('menara_conflicts')->orderBy('menara_id')->get()->getResultArray(), 'menara_id'));
         $this->assertSame('v2', $this->directory->state()['cursor']);
     }
 
-    public function testPostSnapshotActivationNeverUsesAnEarlierUnitForProvisioning(): void
+    public function testNewNipOnLinkedAccountCannotHideASecondDirectoryIdentity(): void
+    {
+        $this->db->table('sso_settings')->update(['sync_identity' => 1, 'emergency_pegawai_id' => 7]);
+        $this->db->table('pegawai')->insert(['id' => 8, 'menara_id' => 'linked', 'nip' => '000000000000000008']);
+        $this->directory->sync(fn () => $this->snapshot('v1', [
+            ['nip' => '000000000000000009'] + $this->employee('linked'),
+            ['nip' => '000000000000000009'] + $this->employee('other'),
+        ]));
+        $this->assertSame('000000000000000008', $this->row('pegawai', ['id' => 8])['nip']);
+        $this->assertSame('NIP ganda di Menara', $this->row('menara_conflicts', ['pegawai_id' => 8])['reason']);
+    }
+
+    public function testScheduledCatchUpPreservesLatestUnitAndStatusWithoutCreatingAccounts(): void
     {
         $this->db->table('sso_settings')->update(['auto_create' => 1, 'emergency_pegawai_id' => 7, 'provision_unit' => 'A']);
         $move = ['nip' => '000000000000000008', 'unitKerja' => ['code' => 'A']] + $this->employee('move');
@@ -400,8 +430,8 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame(0, $this->db->table('pegawai')->where('menara_id', 'move')->countAllResults());
         $this->assertSame(1, $this->row('menara_pegawai', ['menara_id' => 'gone'])['deleted']);
         $this->assertNull($this->row('menara_pegawai', ['menara_id' => 'gone'])['nama']);
-        $this->assertSame('Terbaru', $this->row('pegawai', ['menara_id' => 'new'])['nama']);
-        $this->assertSame(2, $this->db->table('pegawai')->countAllResults());
+        $this->assertSame('Terbaru', $this->row('menara_pegawai', ['menara_id' => 'new'])['nama']);
+        $this->assertSame(1, $this->db->table('pegawai')->countAllResults());
     }
 
     public function testCatchUpRestoresAnAbsentEmployeeWithoutRestoringTheirAdminGrant(): void
@@ -454,7 +484,7 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame('PINDAH', $this->row('menara_pegawai')['status']);
     }
 
-    public function testDailySnapshotReplaysLatestSparseIdentityAndUnitBeforeProvisioningAndLinking(): void
+    public function testDailySnapshotReplaysLatestSparseIdentityAndUnitBeforeLinking(): void
     {
         $this->db->table('sso_settings')->update(['auto_create' => 1, 'emergency_pegawai_id' => 7, 'provision_unit' => 'A']);
         $this->db->table('pegawai')->insert(['id' => 8, 'nip' => '000000000000000008', 'username' => 'lama']);
@@ -482,7 +512,8 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame('000000000000000009', $move['nip']);
         $this->assertSame('Lama', $move['nama']);
         $this->assertSame(0, $this->db->table('pegawai')->where('menara_id', 'move')->countAllResults());
-        $this->assertSame('Terakhir', $this->row('pegawai', ['menara_id' => 'stay'])['nama']);
+        $this->assertSame('Terakhir', $this->row('menara_pegawai', ['menara_id' => 'stay'])['nama']);
+        $this->assertSame(2, $this->db->table('pegawai')->countAllResults());
         $this->assertSame(0, $this->directory->link(true));
         $this->assertNull($this->row('pegawai', ['id' => 8])['menara_id']);
     }
@@ -701,7 +732,7 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame('new', $this->directory->state()['cursor']);
     }
 
-    public function testAutomaticProvisioningPreviewsAndReportsNipCollisionWithoutCreatingDuplicates(): void
+    public function testUniqueUnlinkedMatchIsNotAnAutomaticConflictOrAnImplicitLink(): void
     {
         $this->db->table('sso_settings')->where('id', 1)->update(['auto_create' => 1, 'emergency_pegawai_id' => 7]);
         $this->db->table('pegawai')->insert([
@@ -712,7 +743,7 @@ final class MenaraTest extends CIUnitTestCase
             ['id' => 'collision', 'nip' => '000000000000000008', 'namaLengkap' => 'Bentrok', 'status' => 'AKTIF'],
             ['id' => 'new', 'nip' => '000000000000000009', 'namaLengkap' => 'Pegawai Baru', 'status' => 'PENSIUN'],
         ]));
-        $this->assertSame(8, $this->row('menara_conflicts', ['menara_id' => 'collision'])['pegawai_id']);
+        $this->assertSame(0, $this->db->table('menara_conflicts')->countAllResults());
         $this->assertNull($this->row('pegawai', ['id' => 8])['menara_id']);
         $this->assertNull($this->db->table('pegawai')->where('menara_id', 'collision')->get()->getRowArray());
         $this->assertNull($this->db->table('pegawai')->where('menara_id', 'new')->get()->getRowArray());
@@ -741,14 +772,15 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertFalse(AccountAccess::eligible($access->employee(7)));
     }
 
-    public function testFailedProvisioningLeavesCursorAndRequestForRetryAndDoesNotExposeException(): void
+    public function testFailedIdentityUpdateLeavesCursorAndRequestForRetryAndDoesNotExposeException(): void
     {
         $this->directory->sync(fn () => $this->snapshot('v1', [$this->employee('a')]));
         $this->directory->request();
         $state = $this->directory->state();
         $this->assertSame('changes', MenaraScheduler::due($state, new DateTimeImmutable()));
-        $this->db->table('sso_settings')->update(['auto_create' => 1, 'emergency_pegawai_id' => 7]);
-        $this->db->query("CREATE TRIGGER stop_write BEFORE INSERT ON mt_pegawai BEGIN SELECT RAISE(ABORT,'private'); END");
+        $this->db->table('sso_settings')->update(['sync_identity' => 1, 'emergency_pegawai_id' => 7]);
+        $this->db->table('pegawai')->insert(['id' => 8, 'menara_id' => 'b', 'nip' => '000000000000000002', 'sso_only' => 1]);
+        $this->db->query("CREATE TRIGGER stop_write BEFORE UPDATE ON mt_pegawai BEGIN SELECT RAISE(ABORT,'private'); END");
         $change = fn () => ['nextCursor' => 'v2', 'hasMore' => false, 'data' => [
             ['action' => 'CREATE', 'pegawai' => ['id' => 'b', 'namaLengkap' => 'Nama', 'nip' => '000000000000000002', 'status' => 'AKTIF']],
         ]];
@@ -761,6 +793,7 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertNull($this->directory->activity()['requestedAt']);
         $this->assertNull($this->directory->activity()['warning']);
         $this->assertSame(1, $this->row('pegawai', ['menara_id' => 'b'])['sso_only']);
+        $this->assertSame('Nama', $this->row('pegawai', ['id' => 8])['nama']);
     }
 
     public function testSnapshotStoresUnitCodeAndIgnoresUnknownFields(): void

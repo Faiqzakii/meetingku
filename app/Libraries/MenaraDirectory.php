@@ -158,7 +158,7 @@ final class MenaraDirectory
         ) {
             $access = new AccountAccess($this->db);
             $settings = $access->settings(true);
-            $automated = $settings['auto_create'] || $settings['sync_identity'];
+            $automated = $settings['sync_identity'];
             if ($skipHistory && $automated) {
                 throw new DomainException('Matikan otomatisasi akun Menara sebelum memakai --skip-history.');
             }
@@ -255,15 +255,21 @@ final class MenaraDirectory
         $state = $this->state();
         $runs = $this->db->table('menara_sync_runs')->orderBy('id', 'DESC')->get(10)->getResultArray();
         $latest = $runs[0] ?? null;
+        $now = time();
+        $sync = strtotime($state['last_sync_at'] ?? '');
+        $snapshot = strtotime($state['last_snapshot_at'] ?? '');
         $warning = match (true) {
-            ($latest['status'] ?? null) === 'failed' => 'Sinkronisasi terakhir gagal. ' . $latest['message'],
-            $state['requested_at'] !== null && strtotime($state['requested_at']) < time() - 600 => 'Permintaan belum selesai. Periksa penjadwal Menara.',
-            $state['last_sync_at'] === null => 'Belum ada sinkronisasi Menara yang berhasil.',
-            strtotime($state['last_sync_at']) < time() - 1800 => 'Data Menara lebih dari 30 menit. Periksa penjadwal sebelum mengubah akses.',
-            strtotime($state['last_snapshot_at']) < time() - 36 * 3600 => 'Snapshot penuh terlambat. Periksa kesehatan sinkronisasi Menara.',
+            ($latest['status'] ?? null) === 'failed' => 'Sinkronisasi terakhir gagal. Periksa riwayat di Pengaturan SSO.',
+            $latest && ($latest['status'] !== 'completed' || !$latest['finished_at']) => 'Sinkronisasi belum selesai. Tunggu hingga selesai, lalu cari lagi.',
+            $state['requested_at'] !== null && strtotime($state['requested_at']) < $now - 600 => 'Permintaan belum selesai. Periksa penjadwal Menara.',
+            !$sync || $sync > $now => 'Belum ada sinkronisasi Menara yang berhasil dengan waktu yang valid.',
+            $sync < $now - 1800 => 'Data Menara lebih dari 30 menit. Periksa penjadwal sebelum mengubah akses.',
+            !$snapshot || $snapshot > $sync || trim($state['cursor'] ?? '') === '' => 'Jalankan sinkronisasi penuh Menara terlebih dahulu.',
+            $snapshot < $now - 36 * 3600 => 'Snapshot penuh terlambat. Periksa kesehatan sinkronisasi Menara.',
             default => null,
         };
         return [
+            'revision' => $state['revision'],
             'lastSync' => $state['last_sync_at'], 'requestedAt' => $state['requested_at'],
             'warning' => $warning, 'runs' => $runs,
         ];
@@ -356,7 +362,7 @@ final class MenaraDirectory
         if ($apply && !$hasEmergency) {
             throw new DomainException('Tetapkan admin darurat aktif tanpa tautan di Pengaturan SSO sebelum --apply.');
         }
-        $directory = $this->db->table('menara_pegawai')->select('menara_id, nip, status, deleted')->get()->getResultArray();
+        $directory = MenaraProvisioning::relatedPeople($this->db);
         $employees = array_column($directory, null, 'menara_id');
         $byNip = MenaraProvisioning::candidatesByNip($directory, $owners, $locals);
         $issues = [];

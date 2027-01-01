@@ -38,6 +38,7 @@ $routes->get('zoom/start/(:any)', 'MeetingController::startHost/$1');
 
 // Pegawai Routes
 $routes->get('pegawai', 'PegawaiController::index');
+$routes->post('pegawai', 'PegawaiController::menara', ['filter' => ['auth', 'admin']]);
 $routes->post('pegawai/create', 'PegawaiController::create');
 $routes->get('pegawai/edit/(:num)', 'PegawaiController::edit/$1');
 $routes->put('pegawai/update/(:num)', 'PegawaiController::update/$1');

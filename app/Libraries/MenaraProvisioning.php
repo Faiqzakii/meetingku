@@ -9,26 +9,23 @@ use RuntimeException;
 /** Build the same change set for the admin preview and the scheduler. Never link by name or email. */
 final class MenaraProvisioning
 {
-    private array $create = [];
     private array $update = [];
     private array $matches = [];
     private array $missing = [];
     private array $revoked = [];
     private array $conflicts = [];
     private int $linked = 0;
-    private int $excluded = 0;
     private bool $emergencyReady = false;
 
     public function __construct(private readonly BaseConnection $db, array $settings)
     {
-        $people = $db->table('menara_pegawai')->orderBy('menara_id')->get()->getResultArray();
-        $accounts = $db->table('pegawai')->select('id, nama, nip, username, menara_id, is_admin, admin_suspended, is_active, sso_only')
+        $people = self::relatedPeople($db);
+        $accounts = $db->table('pegawai')->select('id, nama, nip, menara_id, is_admin, admin_suspended, is_active, sso_only')
             ->orderBy('id')->get()->getResultArray();
         $directory = array_column($people, null, 'menara_id');
-        $byNip = $byId = $usernames = [];
+        $byNip = $byId = [];
         foreach ($accounts as $account) {
             $byNip[$account['nip']][] = $account['id'];
-            $usernames[rtrim((string) $account['username'])] = $account['id'];
             if ($account['menara_id'] !== null) {
                 $byId[$account['menara_id']] = $account;
             }
@@ -66,11 +63,6 @@ final class MenaraProvisioning
                 continue;
             }
             if (!AccountAccess::directoryActive($person)) {
-                ++$this->excluded;
-                continue;
-            }
-            if ($account === null && $settings['provision_unit'] !== null && $settings['provision_unit'] !== $person['unit_code']) {
-                ++$this->excluded;
                 continue;
             }
             if (MenaraPages::identity($id) === null) {
@@ -81,38 +73,33 @@ final class MenaraProvisioning
                 $this->conflicts[] = [$local, $id, 'NIP Menara belum lengkap'];
                 continue;
             }
-            if ($account !== null) {
-                if ($owners !== [] && $owners !== [$account['id']]) {
-                    $this->conflicts[] = [$local, $id, 'NIP Menara sudah digunakan akun lain'];
-                } elseif (!$settings['sync_identity']) {
-                    if ($nip !== $account['nip']) {
-                        $this->conflicts[] = [$local, $id, 'Periksa tautan: identitas atau NIP berbeda'];
-                    }
-                } elseif ($name === '') {
-                    $this->conflicts[] = [$local, $id, 'Nama belum tersedia di Menara'];
-                } elseif ($name !== $account['nama'] || $nip !== $account['nip']) {
-                    $this->update[] = ['id' => (int) $local, 'nama' => $name, 'nip' => $nip];
+            if ($account === null) {
+                if ($owners !== []) {
+                    $this->matches[] = [$local, $id];
                 }
-                continue;
-            }
-            if ($owners !== []) {
-                $this->matches[] = [$local, $id];
-                if ($settings['auto_create']) {
-                    $this->conflicts[] = [$local, $id, 'NIP sudah ada di MeetingKu. Verifikasi dan tautkan akun lama.'];
+            } elseif ($owners !== [] && $owners !== [$account['id']]) {
+                $this->conflicts[] = [$local, $id, 'NIP Menara sudah digunakan akun lain'];
+            } elseif (!$settings['sync_identity']) {
+                if ($nip !== $account['nip']) {
+                    $this->conflicts[] = [$local, $id, 'Periksa tautan: identitas atau NIP berbeda'];
                 }
-                continue;
-            }
-            if (!$settings['auto_create']) {
-                continue;
-            }
-            if ($name === '') {
-                $this->conflicts[] = [null, $id, 'Nama belum tersedia di Menara'];
-            } elseif (isset($usernames[$nip])) {
-                $this->conflicts[] = [$usernames[$nip], $id, 'Username akun otomatis sudah digunakan di MeetingKu'];
-            } else {
-                $this->create[] = ['nama' => $name, 'nip' => $nip, 'username' => $nip, 'menara_id' => $id];
+            } elseif ($name === '') {
+                $this->conflicts[] = [$local, $id, 'Nama belum tersedia di Menara'];
+            } elseif ($name !== $account['nama'] || $nip !== $account['nip']) {
+                $this->update[] = ['id' => (int) $local, 'nama' => $name, 'nip' => $nip];
             }
         }
+    }
+
+    public static function relatedPeople(BaseConnection $db): array
+    {
+        // A linked person's new NIP may not exist locally yet. Include its other owners too.
+        $linkedNips = $db->table('menara_pegawai m')->select('m.nip')->join('pegawai p', 'p.menara_id = m.menara_id');
+        return $db->table('menara_pegawai')->select('menara_id, nip, nama, status, deleted')
+            ->whereIn('menara_id', $db->table('pegawai')->select('menara_id')->where('menara_id IS NOT NULL'))
+            ->orWhereIn('nip', $db->table('pegawai')->select('nip'))
+            ->orWhereIn('nip', $linkedNips)
+            ->orderBy('menara_id')->get()->getResultArray();
     }
 
     /** Only an exact existing link can disambiguate a live identity from its unowned history. */
@@ -150,20 +137,17 @@ final class MenaraProvisioning
     public function preview(array $options, array $settings, array $state): array
     {
         return [
-            'token' => hash('sha256', serialize([$options, $settings, $state['revision'], $this->create, $this->update,
+            'token' => hash('sha256', serialize([$options, $settings, $state['revision'], $this->update,
                 $this->matches, $this->missing, $this->revoked, $this->conflicts])),
             'counts' => [
                 'Akun sudah tertaut dan ada di Menara' => $this->linked,
                 'NIP akun lama yang perlu diperiksa' => count($this->matches),
-                'Akun baru yang akan dibuat' => count($this->create),
                 'Identitas yang akan diperbarui' => count($this->update),
                 'Akun lokal tanpa data Menara' => count($this->missing),
                 'Akun tertaut yang ditolak Menara' => count($this->revoked),
-                'Data di luar cakupan atau nonaktif' => $this->excluded,
                 'Konflik identitas' => count($this->conflicts),
             ],
-            'changes' => array_slice($this->create, 0, 20),
-            'ready' => $this->emergencyReady && $state['last_snapshot_at'] && $state['cursor'] !== null,
+            'ready' => $this->emergencyReady && $state['last_snapshot_at'] && ($state['cursor'] ?? '') !== '',
         ];
     }
 
@@ -182,15 +166,9 @@ final class MenaraProvisioning
             $change['updated_at'] = $now;
         }
         unset($change);
-        // The password column is NOT NULL. An invalid hash has no usable password, including on rollback.
-        foreach ($this->create as &$account) {
-            $account += ['sso_only' => 1, 'password' => '!', 'created_at' => $now, 'updated_at' => $now];
-        }
-        unset($account);
-        if (($this->update && $this->db->table('pegawai')->updateBatch($this->update, 'id') === false)
-            || ($this->create && $this->db->table('pegawai')->insertBatch($this->create) === false)) {
+        if ($this->update && $this->db->table('pegawai')->updateBatch($this->update, 'id') === false) {
             throw new RuntimeException('Gagal menyimpan identitas pegawai Menara.');
         }
-        return sprintf('%d akun baru, %d pembaruan, %d konflik.', count($this->create), count($this->update), count($this->conflicts));
+        return sprintf('%d pembaruan identitas, %d konflik.', count($this->update), count($this->conflicts));
     }
 }

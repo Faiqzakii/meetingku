@@ -5,8 +5,11 @@ namespace App\Controllers;
 use App\Libraries\AccountAccess;
 use App\Libraries\EmployeeXlsxReader;
 use App\Libraries\MenaraDirectory;
+use App\Libraries\MenaraMembership;
 use App\Models\PegawaiModel;
 use CodeIgniter\Controller;
+use CodeIgniter\Database\Exceptions\DatabaseException;
+use DomainException;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
@@ -37,7 +40,27 @@ class PegawaiController extends Controller
         if (!session()->get('logged_in')) {
             return redirect()->to('auth/login');
         }
+        return $this->directory();
+    }
 
+    public function menara()
+    {
+        $this->response->noCache();
+        if (!session('logged_in') || !$this->isAdmin()) {
+            return redirect()->to('auth/login');
+        }
+        try {
+            $search = (new MenaraMembership(db_connect()))->search($this->request->getPost('q'));
+        } catch (DomainException $e) {
+            return redirect()->to('/pegawai')->withCookies()->with('error', $e->getMessage());
+        } catch (DatabaseException|\RuntimeException) {
+            return redirect()->to('/pegawai')->withCookies()->with('error', 'Pencarian Menara gagal. Coba lagi nanti.');
+        }
+        return $this->directory($search);
+    }
+
+    private function directory(?array $menaraSearch = null): string
+    {
         $db = db_connect();
         $settings = (new AccountAccess($db))->settings();
         $admin = $this->isAdmin();
@@ -48,6 +71,7 @@ class PegawaiController extends Controller
             'manual' => $admin && $this->pegawaiModel->manualCreationAllowed($settings),
         ];
         if ($admin) {
+            $data['menaraSearch'] = $menaraSearch;
             $data['emergencyId'] = (int) $settings['emergency_pegawai_id'];
             $data['actorId'] = (int) session()->get('pegawai_id');
             $data['ssoEnabled'] = (bool) $settings['enabled'];

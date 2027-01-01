@@ -59,7 +59,7 @@ class PegawaiModel extends Model
         'terima_notif_zoom' => 'if_exist|in_list[0,1]'
     ];
 
-    public const MANUAL_DISABLED = 'Penambahan manual dan impor Excel tidak tersedia saat SSO atau otomatisasi Menara aktif.';
+    public const MANUAL_DISABLED = 'Penambahan manual dan impor Excel tidak tersedia saat SSO atau pembaruan identitas otomatis aktif.';
 
     public function directory(bool $admin, array $settings): array
     {
@@ -100,7 +100,7 @@ class PegawaiModel extends Model
     public function manualCreationAllowed(?array $settings = null): bool
     {
         $settings ??= (new AccountAccess($this->db))->settings();
-        return !$settings['enabled'] && !$settings['auto_create'] && !$settings['sync_identity'];
+        return !$settings['enabled'] && !$settings['sync_identity'];
     }
 
     public function insert($data = null, bool $returnID = true)

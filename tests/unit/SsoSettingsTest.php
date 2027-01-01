@@ -131,7 +131,7 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->postForm('pegawai/delete/2', [], $this->admin)->assertSessionHas('error');
         $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
         $this->assertSame(1, $this->db->table('pegawai')->where('id', 2)->countAllResults());
-        $this->db->table('sso_settings')->update(['sync_identity' => 0]);
+        $this->db->table('sso_settings')->update(['sync_identity' => 0, 'auto_create' => 1, 'provision_unit' => 'A']);
         $this->postForm('pegawai/create', $candidate, $this->admin)->assertSessionHas('success');
         $this->assertSame(1, $this->db->table('pegawai')->where('username', 'baru')->countAllResults());
     }
@@ -176,7 +176,8 @@ final class SsoSettingsTest extends CIUnitTestCase
     public function testAutomationSettingsAndSyncRequestAreAdminControlled(): void
     {
         $this->designate();
-        $options = ['auto_create' => '1', 'sync_identity' => '1', 'provision_scope' => 'unit:UNIT-A'];
+        $options = ['sync_identity' => '1'];
+        $this->db->table('pegawai')->where('id', 2)->update(['menara_id' => 'm-2', 'nama' => 'Lama']);
         $this->manage('automation', $options)->assertSessionHas('error');
         $directory = new MenaraDirectory($this->db);
         $directory->sync(fn () => ['hasMore' => false, 'snapshotCursor' => 'test', 'data' => [
@@ -191,55 +192,48 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
         $this->manage('automation', $options + ['preview' => $token[1]])->assertSessionHas('success');
         $settings = $this->db->table('sso_settings')->where('id', 1)->get()->getRowArray();
-        $this->assertSame(1, (int) $settings['auto_create']);
+        $this->assertSame(0, (int) $settings['auto_create']);
         $this->assertSame(1, (int) $settings['sync_identity']);
-        $this->assertSame('UNIT-A', $settings['provision_unit']);
+        $this->assertNull($settings['provision_unit']);
         $this->manage('request_sync')->assertSessionHas('success');
         $this->assertNotNull($this->db->table('menara_sync')->where('id', 1)->get()->getRowArray()['requested_at']);
         $directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'test', 'data' => []]);
-        $this->assertSame(1, $this->db->table('pegawai')->where('menara_id', 'new')->countAllResults());
+        $this->assertSame('Staf', (new PegawaiModel($this->db))->find(2)['nama']);
+        $this->assertSame(0, $this->db->table('pegawai')->where('menara_id', 'new')->countAllResults());
         $this->manage('automation', $options + ['preview' => $token[1]])->assertSessionHas('error');
-        $this->manage('automation', [
-            'auto_create' => '0', 'sync_identity' => '0', 'provision_scope' => '',
-        ])->assertSessionHas('success');
+        $this->manage('automation')->assertSessionHas('success');
         $settings = $this->db->table('sso_settings')->where('id', 1)->get()->getRowArray();
         $this->assertSame(0, (int) $settings['auto_create']);
         $this->assertSame(0, (int) $settings['sync_identity']);
         $this->assertNull($settings['provision_unit']);
     }
 
-    public function testLiteralUnitsNeverGrantWholeDirectoryApproval(): void
+    public function testRetiredCreationOptionsCannotBePreviewedOrAppliedEvenWithValidIdentityPreview(): void
     {
         $this->designate();
         $directory = new MenaraDirectory($this->db);
+        $this->db->table('sso_settings')->update(['auto_create' => 1, 'provision_unit' => 'A']);
         $directory->sync(fn () => ['hasMore' => false, 'snapshotCursor' => 'test', 'data' => [
             ['id' => 'm-2', 'nip' => self::NIP, 'status' => 'AKTIF', 'namaLengkap' => 'Staf', 'unitKerja' => null],
-            ['id' => 'star', 'nip' => '198501012010011004', 'namaLengkap' => 'Bintang', 'status' => 'AKTIF', 'unitKerja' => ['code' => '*']],
-            ['id' => 'all', 'nip' => '198501012010011005', 'namaLengkap' => 'Lain', 'status' => 'AKTIF', 'unitKerja' => ['code' => 'all']],
-            ['id' => 'prefix', 'nip' => '198501012010011006', 'namaLengkap' => 'Awalan', 'status' => 'AKTIF', 'unitKerja' => ['code' => 'unit:x']],
-            ['id' => 'none', 'nip' => '198501012010011007', 'namaLengkap' => 'Tanpa', 'status' => 'AKTIF', 'unitKerja' => null],
+            ['id' => 'new', 'nip' => '198501012010011004', 'namaLengkap' => 'Baru', 'status' => 'AKTIF', 'unitKerja' => ['code' => 'A']],
         ]]);
         $service = new SsoSettings($this->db);
-        $options = ['simulate' => '1', 'auto_create' => '1'];
-        $preview = $service->overview($options + ['provision_scope' => 'unit:*'])['preview'];
-        $this->assertSame(['star'], array_column($preview['changes'], 'menara_id'));
-        foreach ([[], ['provision_unit' => '*'], ['provision_unit' => 'all'], ['provision_scope' => '*'],
-            ['provision_scope' => 'unit:'], ['provision_scope' => 'unit:ALL'], ['provision_scope' => ['all']]] as $invalid) {
-            $this->assertNull($service->overview($options + $invalid)['preview']);
-            $this->manage('automation', $options + $invalid + ['preview' => $preview['token']])->assertSessionHas('error');
+        $options = ['sync_identity' => '1'];
+        $overview = $service->overview(['simulate' => '1'] + $options);
+        $this->assertFalse($overview['automated']);
+        $this->assertSame(['sync_identity' => 1], $overview['options']);
+        $this->assertTrue($overview['preview']['ready']);
+        $preview = $overview['preview']['token'];
+        foreach ([['auto_create' => '1'], ['auto_create' => '0'], ['provision_unit' => 'A'], ['provision_scope' => 'all'],
+            ['provision_scope' => 'unit:A'], ['auto_create' => ['1']], ['sync_identity' => ['1']], ['sync_identity' => '2']] as $invalid) {
+            $this->assertNull($service->overview($invalid + ['simulate' => '1'] + $options)['preview']);
+            $this->manage('automation', $invalid + $options + ['preview' => $preview])->assertSessionHas('error');
         }
-        $this->manage('automation', $options + ['provision_scope' => 'all', 'preview' => $preview['token']])->assertSessionHas('error');
-        $this->assertSame(0, (int) $this->db->table('sso_settings')->get()->getRowArray()['auto_create']);
-
-        foreach (['unit:*' => 'star', 'unit:all' => 'all', 'unit:unit:x' => 'prefix', 'all' => 'none'] as $scope => $id) {
-            $fields = $options + ['provision_scope' => $scope];
-            $preview = $service->overview($fields)['preview'];
-            $this->assertSame([$id], array_column($preview['changes'], 'menara_id'));
-            $this->manage('automation', $fields + ['preview' => $preview['token']])->assertSessionHas('success');
-            $this->assertSame($scope === 'all' ? null : substr($scope, 5), $service->overview()['options']['provision_unit']);
-            $directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'test', 'data' => []]);
-            $this->assertSame(1, $this->db->table('pegawai')->where('menara_id', $id)->countAllResults());
-        }
+        $this->manage('request_sync', ['auto_create' => '1'])->assertSessionHas('error');
+        $this->assertNull($directory->state()['requested_at']);
+        $this->assertSame(0, (int) $this->db->table('sso_settings')->get()->getRowArray()['sync_identity']);
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+        $this->assertNull((new PegawaiModel($this->db))->find(2)['menara_id']);
     }
 
     public function testGeneratedAccountRequiresSsoAndAdminRestorationRequiresLocalApproval(): void

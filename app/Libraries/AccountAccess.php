@@ -15,7 +15,8 @@ final readonly class AccountAccess
 
     public function settings(bool $lock = false): array
     {
-        $query = $this->db->table('sso_settings')->where('id', 1)->getCompiledSelect();
+        $query = $this->db->table('sso_settings')->select('id, enabled, emergency_pegawai_id, sync_identity')
+            ->where('id', 1)->getCompiledSelect();
         if ($lock && $this->db->DBDriver !== 'SQLite3') {
             $query .= ' FOR UPDATE';
         }
@@ -182,6 +183,15 @@ final readonly class AccountAccess
         session()->set(self::profile($employee));
     }
 
+    public function currentAdmin(array $settings): bool
+    {
+        if (!session('logged_in') || (int) session('pegawai_id') < 1) {
+            return false;
+        }
+        $employee = $this->sessionEmployee($settings);
+        return $employee !== null && self::admin($employee);
+    }
+
     public function lockedAdmin(array $settings, int $actor): bool
     {
         return $this->lockedSession($settings, $actor, requireAdmin: true);
@@ -190,14 +200,14 @@ final readonly class AccountAccess
     /** Call after taking the settings lock so a concurrent revocation cannot race the write. */
     public function lockedSession(array $settings, int $actor, bool $requireAdmin = false): bool
     {
-        if (!session('logged_in') || $actor !== (int) session('pegawai_id')) {
+        if ($actor < 1 || !session('logged_in') || $actor !== (int) session('pegawai_id')) {
             return false;
         }
-        $employee = $this->sessionEmployee($settings);
+        $employee = $this->sessionEmployee($settings, true);
         return $employee !== null && (!$requireAdmin || self::admin($employee));
     }
 
-    private function sessionEmployee(?array $lockedSettings = null): ?array
+    private function sessionEmployee(?array $settings = null, bool $lock = false): ?array
     {
         $session = session();
         $method = $session->get('auth_method') ?? 'local';
@@ -205,9 +215,9 @@ final readonly class AccountAccess
         if ($method !== 'sso') {
             $query->select('p.password');
         }
-        $employee = $this->employeeRow($query, $lockedSettings !== null);
+        $employee = $this->employeeRow($query, $lock);
         if (!self::eligible($employee) || (int) $employee['access_version'] !== (int) $session->get('access_version')
-            || !$this->sessionMatches($employee, $method, $lockedSettings ?? $this->settings())) {
+            || !$this->sessionMatches($employee, $method, $settings ?? $this->settings())) {
             return null;
         }
         return $employee;
@@ -257,6 +267,7 @@ final readonly class AccountAccess
             'logged_in', 'pegawai_id', 'nama', 'username', 'is_admin', 'password_fingerprint', 'auth_method', 'access_version',
             'sso_menara_id', 'sso_id_token', 'sso_expires_at', 'sso_transaction', 'sso_issuer', 'redirect_url',
         ]);
+        $session->removeTempdata('menara_selection');
         $session->regenerate(true);
     }
 }
