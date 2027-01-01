@@ -152,7 +152,7 @@ final class MenaraTest extends CIUnitTestCase
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'explicit', 'unitKerja' => ['code' => 'B'], 'status' => 'CUTI']],
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'retired', 'namaLengkap' => null]],
                 ]],
-                'mid' => ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                'mid' => ['nextCursor' => 'daily', 'hasMore' => false, 'data' => [
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'missing', 'unitKerja' => ['code' => 'B'], 'status' => 'AKTIF']],
                     ['action' => 'DELETE', 'pegawai' => ['id' => 'missing']],
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'explicit', 'deleted' => false, 'namaLengkap' => 'Later', 'nip' => self::NIP]],
@@ -194,7 +194,7 @@ final class MenaraTest extends CIUnitTestCase
         $present = ['nip' => '000000000000000003'] + $this->employee('present');
         $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('missing'), $present]));
         $this->directory->sync(fn ($path) => $path === 'snapshot' ? $this->snapshot('manual', [$present])
-            : ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+            : ['nextCursor' => 'manual', 'hasMore' => false, 'data' => [
                 ['action' => 'UPDATE', 'pegawai' => ['id' => 'missing', 'nip' => '000000000000000002']],
                 ['action' => 'DELETE', 'pegawai' => ['id' => 'missing']],
             ]], snapshot: true);
@@ -365,6 +365,95 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame('v2', $this->directory->state()['cursor']);
     }
 
+    public function testPostSnapshotActivationNeverUsesAnEarlierUnitForProvisioning(): void
+    {
+        $this->db->table('sso_settings')->update(['auto_create' => 1, 'emergency_pegawai_id' => 7, 'provision_unit' => 'A']);
+        $move = ['nip' => '000000000000000008', 'unitKerja' => ['code' => 'A']] + $this->employee('move');
+        $this->directory->sync(fn () => $this->snapshot('old', [['status' => 'PINDAH'] + $move]));
+        unset($move['status']);
+        $activation = ['action' => 'UPDATE', 'pegawai' => ['id' => 'move', 'unitKerja' => ['code' => 'B'], 'status' => 'AKTIF']];
+        $this->directory->sync(function ($path, $query) use ($move, $activation) {
+            $this->assertSame(0, $this->db->transDepth);
+            if ($path === 'snapshot') {
+                return $this->snapshot('pinned', [$move]);
+            }
+            return match ($query['since']) {
+                'old' => ['nextCursor' => 'replay-end', 'hasMore' => false, 'data' => [$activation]],
+                'pinned' => ['nextCursor' => 'middle', 'hasMore' => true, 'data' => [
+                    $activation,
+                    ['action' => 'CREATE', 'pegawai' => ['nip' => '000000000000000009', 'unitKerja' => ['code' => 'A']] + $this->employee('new')],
+                    ['action' => 'DELETE', 'pegawai' => ['id' => 'gone', 'namaLengkap' => 'Nama lama']],
+                ]],
+                'middle' => ['nextCursor' => 'caught-up', 'hasMore' => false, 'data' => [
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'new', 'namaLengkap' => 'Terbaru']],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'gone', 'namaLengkap' => null]],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'gone', 'status' => 'AKTIF', 'nip' => '000000000000000010', 'unitKerja' => ['code' => 'A']]],
+                ]],
+            };
+        }, snapshot: true, scheduled: true);
+
+        $this->assertSame('caught-up', $this->directory->state()['cursor']);
+        $person = $this->row('menara_pegawai', ['menara_id' => 'move']);
+        $this->assertSame('AKTIF', $person['status']);
+        $this->assertSame('B', $person['unit_code']);
+        $this->assertSame('Nama', $person['nama']);
+        $this->assertSame(0, $this->db->table('pegawai')->where('menara_id', 'move')->countAllResults());
+        $this->assertSame(1, $this->row('menara_pegawai', ['menara_id' => 'gone'])['deleted']);
+        $this->assertNull($this->row('menara_pegawai', ['menara_id' => 'gone'])['nama']);
+        $this->assertSame('Terbaru', $this->row('pegawai', ['menara_id' => 'new'])['nama']);
+        $this->assertSame(2, $this->db->table('pegawai')->countAllResults());
+    }
+
+    public function testCatchUpRestoresAnAbsentEmployeeWithoutRestoringTheirAdminGrant(): void
+    {
+        $this->db->table('pegawai')->where('id', 7)->update(['menara_id' => 'a']);
+        $present = ['nip' => '000000000000000002'] + $this->employee('present');
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a'), $present]));
+        $return = ['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'status' => 'CUTI', 'deleted' => false]];
+        $this->directory->sync(fn ($path, $query) => $path === 'snapshot' ? $this->snapshot('pinned', [$present])
+            : ['nextCursor' => 'latest', 'hasMore' => false, 'data' => match ($query['since']) {
+                'old' => [['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'namaLengkap' => 'Baru']], $return],
+                'pinned' => [$return],
+            }], snapshot: true);
+        $this->assertSame('latest', $this->directory->state()['cursor']);
+        $employee = $this->row('menara_pegawai', ['menara_id' => 'a']);
+        $this->assertSame('Baru', $employee['nama']);
+        $this->assertSame('CUTI', $employee['status']);
+        $this->assertSame(0, $employee['deleted']);
+        $this->assertSame(1, $this->row('pegawai')['admin_suspended']);
+        $this->assertSame(1, $this->row('pegawai')['access_version']);
+    }
+
+    public function testFailedOrEmptyCatchUpCannotCommitMixedSnapshotOrAdvanceCursor(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a')]));
+        $state = $this->directory->state();
+        $before = $this->row('menara_pegawai');
+        foreach ([true, false] as $empty) {
+            $this->reject(fn ($path, $query) => $path === 'snapshot' ? $this->snapshot('pinned', [['id' => 'a']])
+                : match ($query['since']) {
+                    'old' => $this->changes('later', 'PINDAH'),
+                    'pinned' => $empty ? ['nextCursor' => 'pinned', 'hasMore' => false, 'data' => []]
+                        : $this->changes('later', 'PINDAH', true),
+                    'later' => throw new RuntimeException('Offline'),
+                }, true);
+            $this->assertSame($state, $this->directory->state());
+            $this->assertSame($before, $this->row('menara_pegawai'));
+        }
+    }
+
+    public function testReplayStopsAtExactSnapshotBoundaryEvenIfNewerChangesAreAvailable(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a')]));
+        $this->directory->sync(fn ($path, $query) => $path === 'snapshot' ? $this->snapshot('pinned', [['id' => 'a']])
+            : match ($query['since']) {
+                'old' => $this->changes('pinned', 'PINDAH', true),
+                'pinned' => $this->changes('latest', 'AKTIF'),
+            }, snapshot: true);
+        $this->assertSame('pinned', $this->directory->state()['cursor']);
+        $this->assertSame('PINDAH', $this->row('menara_pegawai')['status']);
+    }
+
     public function testDailySnapshotReplaysLatestSparseIdentityAndUnitBeforeProvisioningAndLinking(): void
     {
         $this->db->table('sso_settings')->update(['auto_create' => 1, 'emergency_pegawai_id' => 7, 'provision_unit' => 'A']);
@@ -381,7 +470,7 @@ final class MenaraTest extends CIUnitTestCase
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'move', 'nip' => '000000000000000009', 'unitKerja' => ['code' => 'C']]],
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'stay', 'status' => 'CUTI', 'namaLengkap' => 'Pertama']],
                 ]],
-                'mid' => ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                'mid' => ['nextCursor' => 'daily', 'hasMore' => false, 'data' => [
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'move', 'unitKerja' => ['code' => 'B']]],
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'stay', 'namaLengkap' => 'Terakhir']],
                 ]],
@@ -410,7 +499,7 @@ final class MenaraTest extends CIUnitTestCase
             ['id' => 'new', 'status' => 'AKTIF', 'unitKerja' => ['code' => null]],
             ['unitKerja' => ['code' => 'B']] + $this->employee('fixed'),
             ['id' => 'deleted', 'deleted' => true],
-        ]) : ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+        ]) : ['nextCursor' => 'manual', 'hasMore' => false, 'data' => [
             ['action' => 'UPDATE', 'pegawai' => ['id' => 'clear', 'nip' => null, 'namaLengkap' => null, 'unitKerja' => null]],
             ['action' => 'UPDATE', 'pegawai' => ['unitKerja' => ['code' => 'A']] + $this->employee('unknown')],
             ['action' => 'CREATE', 'pegawai' => ['id' => 'new', 'unitKerja' => ['code' => 'A'], 'namaLengkap' => 'Baru']],
@@ -469,7 +558,7 @@ final class MenaraTest extends CIUnitTestCase
             }
             return match ($query['since']) {
                 'old' => $this->changes('middle', 'PINDAH', true),
-                'middle' => ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                'middle' => ['nextCursor' => 'snapshot', 'hasMore' => false, 'data' => [
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'namaLengkap' => 'Later']],
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'b', 'status' => 'AKTIF']],
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'c', 'unitKerja' => null]],
@@ -523,7 +612,7 @@ final class MenaraTest extends CIUnitTestCase
             }
             return match ($query['since']) {
                 'old' => $this->changes('mid', 'PINDAH', true),
-                'mid' => ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                'mid' => ['nextCursor' => 'daily', 'hasMore' => false, 'data' => [
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'status' => 'CUTI']],
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'b', 'status' => 'AKTIF']],
                     ['action' => 'UPDATE', 'pegawai' => ['id' => 'c', 'status' => null]],

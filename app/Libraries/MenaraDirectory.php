@@ -36,8 +36,12 @@ final class MenaraDirectory
             $fetch ??= MenaraClient::configured();
             if ($snapshot) {
                 [$cursor, $records] = MenaraPages::snapshot($fetch);
-                [$departures, $patches] = $this->reconcileSnapshot($fetch, $state['cursor'], $scheduled, $skipHistory, $records);
-                $this->commitPage($revision, $cursor, $records, true, $state['requested_at'], $runId, $departures, $patches, $skipHistory);
+                [$departures, $patches, $catchUp] = $this->reconcileSnapshot(
+                    $fetch, $state['cursor'], $scheduled, $skipHistory, $cursor, $records,
+                );
+                $this->commitPage(
+                    $revision, $cursor, $records, true, $state['requested_at'], $runId, $departures, $patches, $skipHistory, $catchUp,
+                );
             } else {
                 foreach (MenaraPages::changes($fetch, $state['cursor']) as [$cursor, $records, $last, $departures]) {
                     $this->commitPage($revision++, $cursor, $records, false, $state['requested_at'], $last ? $runId : null, $departures);
@@ -49,8 +53,14 @@ final class MenaraDirectory
         }
     }
 
-    private function reconcileSnapshot(callable $fetch, ?string $previous, bool $scheduled, bool $skipHistory, array &$records): array
-    {
+    private function reconcileSnapshot(
+        callable $fetch,
+        ?string $previous,
+        bool $scheduled,
+        bool $skipHistory,
+        string &$cursor,
+        array &$records,
+    ): array {
         // Keep the original omissions across pages: later changes win, even when the value is null.
         $fields = ['status' => true, 'nip' => true, 'nama' => true, 'unit_code' => true];
         $missing = [];
@@ -68,7 +78,7 @@ final class MenaraDirectory
             if ($missing) {
                 throw new DomainException('--skip-history memerlukan status, NIP, nama dan unit lengkap pada setiap baris snapshot.');
             }
-            return [[], []];
+            return [[], [], []];
         }
 
         // Include prior tombstones: a later return may omit any of their identity fields.
@@ -83,23 +93,24 @@ final class MenaraDirectory
         }
         $known->freeResult();
         if (!$scheduled && !$missing && !$absent) {
-            return [[], []];
+            return [[], [], []];
         }
         if ($previous === null) {
             if ($populated && ($missing || $absent)) {
                 throw new RuntimeException('Snapshot sebagian memerlukan cursor sebelumnya.');
             }
-            return [[], []];
+            return [[], [], []];
         }
 
-        // History can extend past the snapshot. Never add new IDs or advance to a changes cursor here.
-        $departures = $patches = [];
-        foreach (MenaraPages::changes($fetch, $previous) as [, $changes, , $exits]) {
+        $departures = $patches = $catchUp = [];
+        $filled = false;
+        foreach (MenaraPages::changes($fetch, $previous) as [$next, $changes, , $exits]) {
             $departures += $exits;
             foreach ($changes as $id => $change) {
                 if (isset($missing[$id])) {
                     foreach (array_intersect_key($change, $missing[$id]) as $field => $value) {
                         $records[$id][$field] = $value;
+                        $filled = true;
                     }
                 } elseif (isset($absent[$id])) {
                     $values = array_intersect_key($change, $fields);
@@ -108,8 +119,26 @@ final class MenaraDirectory
                     }
                 }
             }
+            if ($next === $cursor) {
+                return [$departures, $patches, []];
+            }
         }
-        return [$departures, $patches];
+
+        // A page can straddle the opaque snapshot cursor. A later status must not be used
+        // with an earlier unit or identity. Apply the full suffix before granting access.
+        if ($filled || $patches) {
+            foreach (MenaraPages::changes($fetch, $cursor) as [$next, $changes, , $exits]) {
+                $departures += $exits;
+                foreach ($changes as $id => $change) {
+                    $catchUp[$id] = $change + ($catchUp[$id] ?? []);
+                }
+            }
+            if (!$catchUp) {
+                throw new RuntimeException('Riwayat setelah snapshot Menara tidak konsisten.');
+            }
+            $cursor = $next;
+        }
+        return [$departures, $patches, $catchUp];
     }
 
     private function commitPage(
@@ -122,8 +151,11 @@ final class MenaraDirectory
         array $departures = [],
         array $patches = [],
         bool $skipHistory = false,
+        array $catchUp = [],
     ): void {
-        $this->transaction(function () use ($revision, $cursor, $records, $snapshot, $requestedAt, $completedRun, $departures, $patches, $skipHistory) {
+        $this->transaction(function () use (
+            $revision, $cursor, $records, $snapshot, $requestedAt, $completedRun, $departures, $patches, $skipHistory, $catchUp,
+        ) {
             $access = new AccountAccess($this->db);
             $settings = $access->settings(true);
             $automated = $settings['auto_create'] || $settings['sync_identity'];
@@ -153,6 +185,15 @@ final class MenaraDirectory
                     $this->store($patches);
                 }
                 $this->store($records);
+                if ($catchUp) {
+                    // A return in the suffix must not restore grants lost at the snapshot itself.
+                    foreach ($this->revoked($access) as $id => $employee) {
+                        if (!isset($before[$id])) {
+                            $departures[$employee['menara_id']] = true;
+                        }
+                    }
+                    $this->store($catchUp);
+                }
                 $after = $this->revoked($access);
                 // An exit and return can share one changes page. Never restore a prior grant or session.
                 $this->suspend($access, $before, $after, $departures);

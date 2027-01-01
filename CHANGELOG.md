@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Require a working emergency administrator and an exact, unique 18-digit NIP for manual linking. Administrators can verify and replace a retired Menara ID without losing the account or meeting history. Replacement revokes sessions, cancels pending personal messages and suspends admin access pending separate approval.
-- Reconcile missing status, NIP, name and unit even for absent or deleted employees without restoring access. Recovery with `--snapshot --skip-history` requires complete rows and disabled automation. See [snapshot recovery](README.md#jadwal-dan-pemulihan-data).
+- Reconcile missing status, NIP, name and unit even for absent or deleted employees without restoring access. Apply changes crossing the snapshot boundary together before creating accounts, so a new status cannot authorize creation in a previous unit. Recovery with `--snapshot --skip-history` requires complete rows and disabled automation. See [snapshot recovery](README.md#jadwal-dan-pemulihan-data).
 - Distinguish literal unit codes such as `*` and `all` from directory-wide creation. Match Menara status exactly when listing meetings for handover.
 - Recheck the caller's session and permissions inside meeting and room transactions. If access changes during Zoom creation, review the operation with `zoom:reconcile` before retrying.
 - Use the meeting owner as the original creator when a legacy dump omits `created_by` and the target has that column. Preserve explicit values, including `NULL`. Protect emergency access and active SSO or automation settings during employee imports. See [import prerequisites](README.md#import-data-mysql-ke-postgresql).
