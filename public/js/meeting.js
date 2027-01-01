@@ -3,6 +3,13 @@ import { renderCalendar } from './calendar.js';
 function initMeetings() {
     const byId = id => document.getElementById(id);
     const data = byId('meetingData');
+    const url = new URL(location.href);
+    const requested = url.searchParams.get('action') === 'create';
+    if (requested || url.searchParams.has('meeting_receipt')) {
+        url.searchParams.delete('meeting_receipt');
+        if (requested) url.searchParams.delete('action');
+        history.replaceState(null, '', url);
+    }
     const booking = document.querySelector('.booking-form');
     const formatDate = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
     const formatTime = date => date.toISOString().slice(11, 16).replace(':', '.');
@@ -96,12 +103,6 @@ function initMeetings() {
             create.showModal();
         };
         document.querySelector('[data-create]').onclick = openCreate;
-        const url = new URL(location.href);
-        const requested = url.searchParams.get('action') === 'create';
-        if (requested) {
-            url.searchParams.delete('action');
-            history.replaceState(null, '', url);
-        }
         if (retryCreate) create.showModal();
         else if (requested && !result && !approvedMeeting && !document.querySelector('.toast-success')) openCreate();
     }
@@ -234,6 +235,7 @@ function initMeetings() {
             lastAction = button;
             action.action = `${base}${path}/${current.id}`;
             action.elements.booking_version.value = props.bookingVersion;
+            if (calendar) action.elements.calendar_day.value = calendar.dataset.selected;
             action.elements.status.disabled = path !== 'status';
             action.elements.status.value = type;
             if (manual) {

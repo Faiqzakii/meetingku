@@ -394,6 +394,147 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->assertStringNotContainsString('MilikPertama', $this->page('calendar'));
     }
 
+    public function testApprovalFollowsTheFilteredListAndOnlyItsOwnRedirectCanShowZoom(): void
+    {
+        $start = new DateTimeImmutable('+4 days noon');
+        $other = $this->booking($start->modify('+2 hours'));
+        $id = $this->booking($start);
+        $this->bookings->update($id, ['nama_keg' => 'Evaluasi A&B + #1']);
+        $query = [
+            'start_date' => $start->format('Y-m-d'), 'end_date' => $start->format('Y-m-d'),
+            'status' => 'pending', 'range' => 'pending', 'q' => 'A&B + #1', 'page' => '1',
+        ];
+        $page = $this->page('all', query: $query + ['next' => '//invalid.example']);
+        $post = $this->dialogPost($page, $id) + ['status' => 'approved', 'return_to' => 'https://invalid.example/'];
+        $this->page('edit', $other);
+        session()->set('_ci_previous_url', site_url('meeting/edit/' . $other));
+        $target = $this->submit('updateStatus', $id, $post);
+        $redirect = $this->redirectQuery($target, 'meeting/all', $query);
+        $this->assertStringNotContainsString($post['action_token'], $target);
+        $this->assertStringNotContainsString($post['booking_version'], $target);
+        $this->assertSame('approved', $this->bookings->find($id)['status']);
+        $this->assertStringNotContainsString('Meeting disetujui.', $this->page('edit', $other));
+        foreach ([
+            $this->page('upcoming', query: $redirect),
+            $this->page('all', query: $query),
+            $this->page('all', query: ['status' => 'approved'] + $redirect),
+        ] as $unrelated) {
+            $this->assertNull($this->meetingData($unrelated)['approvedMeeting']);
+            $this->assertStringNotContainsString('Meeting disetujui.', $unrelated);
+        }
+        session()->set('pegawai_id', 2);
+        $this->assertNull($this->meetingData($this->page('all', query: $redirect))['approvedMeeting']);
+        session()->set('pegawai_id', 1);
+        session()->setFlashdata('error', 'Pesan tab lain');
+        $result = $this->page('all', query: $redirect);
+        $this->assertStringNotContainsString('Pesan tab lain', $result);
+        $data = $this->meetingData($result);
+        $this->assertSame([], $data['events']);
+        $this->assertSame($id, (int) $data['approvedMeeting']['id']);
+        $this->assertSame('Hybrid', $data['approvedMeeting']['extendedProps']['tipe']);
+        $this->assertSame(MeetingModel::formVersion($this->bookings->find($id)), $data['approvedMeeting']['extendedProps']['bookingVersion']);
+        $this->assertNull($this->meetingData($this->page('all', query: $redirect))['approvedMeeting']);
+
+        $manual = $this->dialogPost($result, $id) + ['zoom_join_url' => 'https://zoom.us/my/agenda'];
+        $this->page('edit', $other);
+        $return = $this->redirectQuery($this->submit('updateManualZoomJoin', $id, $manual), 'meeting/all', $query);
+        $this->assertSame($manual['zoom_join_url'], $this->bookings->find($id)['zoom_join_url']);
+        $this->assertStringContainsString('Tautan tersimpan', $this->page('all', query: $return));
+    }
+
+    public function testLastFilteredPageStillOffersZoomWhenApprovalRemovesItsOnlyRow(): void
+    {
+        $start = new DateTimeImmutable('+5 days noon');
+        for ($row = 0; $row <= config('Pager')->perPage; $row++) {
+            $id = $this->booking($start);
+        }
+        $query = [
+            'start_date' => $start->format('Y-m-d'), 'end_date' => $start->format('Y-m-d'),
+            'status' => 'pending', 'page' => '2', 'handover' => '1', 'page_handover' => '1',
+        ];
+        $post = $this->dialogPost($this->page('all', query: $query), $id) + ['status' => 'approved'];
+        $redirect = $this->redirectQuery($this->submit('updateStatus', $id, $post), 'meeting/all', $query);
+        $data = $this->meetingData($this->page('all', query: $redirect));
+        $this->assertSame($id, (int) $data['approvedMeeting']['id']);
+        $this->assertNotEmpty($data['events']);
+        $this->assertNotContains($id, array_column($data['events'], 'id'));
+    }
+
+    public function testCalendarRejectsStaleStatusAndReturnsToTheSelectedDayWithoutLosingCreateDraft(): void
+    {
+        $start = new DateTimeImmutable('monday next week noon');
+        $id = $this->booking($start->modify('+1 day'));
+        $query = ['date' => $start->format('Y-m-d'), 'view' => 'timeGridWeek', 'room' => '1'];
+        $page = $this->page('calendar', query: $query, path: '/');
+        $selected = ['date' => $start->modify('+1 day')->format('Y-m-d')] + $query;
+        $post = $this->dialogPost($page, $id) + ['status' => 'rejected', 'calendar_day' => $selected['date']];
+        $token = $this->formToken($this->page('calendar', query: $selected, path: '/'));
+        $this->submit('create', 0, ['form_token' => $token, 'nama_keg' => 'DrafKalender']);
+        $this->bookings->update($id, ['nama_keg' => 'Versi baru']);
+        session()->set('_ci_previous_url', site_url('meeting/all'));
+        $redirect = $this->redirectQuery($this->submit('updateStatus', $id, $post), '/', $selected);
+        $this->assertSame('pending', $this->bookings->find($id)['status']);
+        $result = $this->page('calendar', query: $redirect, path: '/');
+        $this->assertStringContainsString('Meeting sudah berubah.', $result);
+        $this->assertStringNotContainsString('DrafKalender', $result);
+        $this->assertStringContainsString('DrafKalender', $this->page('calendar', query: $selected, path: '/'));
+
+        $post = $this->dialogPost($result, $id) + ['status' => 'rejected', 'calendar_day' => '2100-01-01'];
+        $redirect = $this->redirectQuery($this->submit('updateStatus', $id, $post), '/', $selected);
+        $this->assertStringContainsString('Meeting ditolak', $this->page('calendar', query: $redirect, path: '/'));
+    }
+
+    public function testOwnerStatusAndDeleteReturnToTheirScheduleWithoutAdminAccess(): void
+    {
+        $id = $this->booking(new DateTimeImmutable('+4 days noon'));
+        $this->db->table('pegawai')->where('id', 1)->update(['is_admin' => 0]);
+        (new AccountAccess($this->db))->refresh();
+        $query = ['room' => '1', 'page_today' => '1', 'page_upcoming' => '1'];
+        $page = $this->page('upcoming', query: $query);
+        session()->set('_ci_previous_url', site_url('meeting/all'));
+        foreach (['approved' => 'Anda tidak memiliki akses', 'cancelled' => 'Meeting dibatalkan.', 'delete' => 'Meeting dihapus'] as $status => $message) {
+            $post = $this->dialogPost($page, $id);
+            $target = $status === 'delete' ? $this->submit('delete', $id, $post)
+                : $this->submit('updateStatus', $id, $post + ['status' => $status]);
+            $redirect = $this->redirectQuery($target, 'meeting/upcoming', $query);
+            $this->assertStringNotContainsString($message, $this->page('calendar'));
+            $page = $this->page('upcoming', query: $redirect);
+            $this->assertStringContainsString($message, $page);
+            $this->assertNull($this->meetingData($page)['approvedMeeting']);
+        }
+        $this->assertNull($this->bookings->find($id));
+    }
+
+    public function testInvalidOriginFallsBackWithoutTrustingPreviousUrlOrChangingWriteRules(): void
+    {
+        $start = new DateTimeImmutable('+4 days noon');
+        $id = $this->booking($start);
+        $query = ['date' => $start->format('Y-m-d'), 'view' => 'timeGridDay'];
+        $page = $this->page('calendar', query: $query);
+        session()->set('_ci_previous_url', 'https://invalid.example');
+        foreach (['pending' => null, 'unknown' => 'Status tidak valid'] as $status => $message) {
+            $post = $this->dialogPost($page, $id) + ['status' => $status];
+            $redirect = $this->redirectQuery($this->submit('updateStatus', $id, $post), 'meeting/calendar', $query);
+            $page = $this->page('calendar', query: $redirect);
+            if ($message === null) {
+                $this->assertStringNotContainsString('id="meetingResult"', $page);
+            } else {
+                $this->assertStringContainsString($message, $page);
+            }
+        }
+        $post = $this->dialogPost($page, $id) + ['status' => 'approved', 'return_to' => '//invalid.example'];
+        $target = $this->submit('updateStatus', $id, ['action_token' => ['invalid']] + $post);
+        $redirect = $this->redirectQuery($target, 'upcoming', []);
+        $page = $this->page('upcoming', query: $redirect, path: 'upcoming');
+        $this->assertSame($id, (int) $this->meetingData($page)['approvedMeeting']['id']);
+        $zoom = $this->createMock(ZoomLibrary::class);
+        $zoom->method('isEnabled')->willReturn(false);
+        $zoom->expects($this->never())->method('createMeetingOutcome');
+        $target = $this->submit('sendZoom', $id, $this->dialogPost($page, $id), $zoom);
+        $redirect = $this->redirectQuery($target, 'upcoming', []);
+        $this->assertStringContainsString('Integrasi Zoom belum dikonfigurasi', $this->page('upcoming', query: $redirect, path: 'upcoming'));
+    }
+
     public static function malformedFacilities(): iterable
     {
         yield 'nested' => [['fasilitas' => ['Snack', ['Rusak']]]];
@@ -537,16 +678,17 @@ final class MeetingLifecycleTest extends CIUnitTestCase
     {
         $id = $this->booking(new DateTimeImmutable('+4 days noon'), 1, 'approved');
         $join = 'https://us02web.zoom.us/j/11111111111';
-        $this->action('updateManualZoomJoin', $id, [
+        $target = $this->action('updateManualZoomJoin', $id, [
             'booking_version' => MeetingModel::formVersion($this->bookings->find($id)),
             'zoom_join_url' => $join,
         ]);
         $this->assertSame($join, $this->bookings->find($id)['zoom_join_url']);
         $this->assertSame(0, $this->queue->countAllResults());
-        $this->assertStringContainsString('Tidak ada notifikasi WhatsApp', session()->getFlashdata('success'));
+        $redirect = $this->redirectQuery($target, 'upcoming', []);
+        $this->assertStringContainsString('Tidak ada notifikasi WhatsApp', $this->page('upcoming', query: $redirect, path: 'upcoming'));
 
         $this->db->table('pegawai')->where('id', 1)->update(['no_hp' => '62800000123']);
-        $this->action('updateManualZoomJoin', $id, [
+        $target = $this->action('updateManualZoomJoin', $id, [
             'booking_version' => MeetingModel::formVersion($this->bookings->find($id)),
             'zoom_join_url' => 'https://us02web.zoom.us/j/22222222222',
         ]);
@@ -554,7 +696,8 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->assertSame('pending', $queued['status']);
         $this->assertSame('62800000123', $queued['to_number']);
         $this->assertSame(1, (int) $queued['meta_pegawai_id']);
-        $this->assertStringContainsString('Notifikasi WhatsApp masuk antrean', session()->getFlashdata('success'));
+        $redirect = $this->redirectQuery($target, 'upcoming', []);
+        $this->assertStringContainsString('Notifikasi WhatsApp masuk antrean', $this->page('upcoming', query: $redirect, path: 'upcoming'));
     }
 
     public function testManualZoomLinkChangeNotifiesAnAlreadyAnnouncedGroupWithoutSharingTheLink(): void
@@ -641,6 +784,33 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         }
     }
 
+    public function testHandoverFailuresStayOnTheSubmittedMeetingEvenAfterItsOwnerRegainsAccess(): void
+    {
+        $start = new DateTimeImmutable('+4 days noon');
+        $id = $this->otherBooking($start, 'pending');
+        $other = $this->booking($start);
+        $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 0]);
+        $page = $this->page('edit', $id);
+        $this->page('edit', $other);
+        session()->set('_ci_previous_url', site_url('meeting/edit/' . $other));
+        $this->submit('update', $id, ['form_token' => $this->formToken($page), 'ruangan_id' => '']
+            + $this->editPayload($this->bookings->find($id), $start, 'DrafEdit'));
+        $post = ['pegawai_id' => 2, 'booking_version' => MeetingModel::formVersion($this->bookings->find($id))];
+        $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 1]);
+        $target = $this->submit('transfer', $id, $post);
+        $this->assertSame('handover', parse_url($target, PHP_URL_FRAGMENT));
+        $redirect = $this->redirectQuery($target, 'meeting/edit/' . $id, []);
+        $this->assertStringNotContainsString('Meeting gagal dialihkan.', $this->page('edit', $other, $redirect));
+        $result = $this->page('edit', $id, $redirect);
+        $this->assertStringContainsString('Meeting gagal dialihkan.', $result);
+        $this->assertStringNotContainsString('DrafEdit', $result);
+        $this->assertStringNotContainsString('id="handoverForm"', $result);
+        $this->assertStringContainsString('DrafEdit', $this->page('edit', $id));
+        $target = $this->submit('transfer', (string) PHP_INT_MAX . '0', $post);
+        $redirect = $this->redirectQuery($target, 'meeting/all', ['handover' => '1']);
+        $this->assertStringContainsString('Meeting tidak ditemukan', $this->page('all', query: $redirect));
+    }
+
     public function testHandoverRejectsStaleOrActiveOwnersAndPreservesCreatorAndGroupNotice(): void
     {
         $this->db->query("INSERT INTO pegawai (id,nama,username,is_active,no_hp) VALUES "
@@ -662,7 +832,9 @@ final class MeetingLifecycleTest extends CIUnitTestCase
             $this->queue->insert(['to_number' => '62800000222', 'meta_meeting_id' => $id, 'meta_kind' => $kind,
                 'meta_pegawai_id' => 2, 'status' => 'pending', 'message' => 'Lama', 'attempts' => 0]);
         }
-        $this->action('transfer', $id, $payload);
+        $target = $this->action('transfer', $id, $payload);
+        $redirect = $this->redirectQuery($target, 'meeting/all', ['handover' => '1']);
+        $this->assertStringContainsString('Penanggung jawab meeting berhasil dialihkan.', $this->page('all', query: $redirect));
         $current = $this->bookings->find($id);
         $this->assertSame(3, $current['pegawai_id']);
         $this->assertSame(2, $current['created_by']);
@@ -801,9 +973,37 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         ];
     }
 
+    private function meetingData(string $html): array
+    {
+        $this->assertSame(1, preg_match('/<script type="application\/json" id="meetingData">(.*?)<\/script>/s', $html, $matches));
+        return json_decode($matches[1], true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    private function dialogPost(string $html, int $id): array
+    {
+        $this->assertSame(1, preg_match('/name="action_token" value="([^"]+)"/', $html, $matches));
+        $data = $this->meetingData($html);
+        foreach ([$data['approvedMeeting'], ...$data['events']] as $event) {
+            if ((int) ($event['id'] ?? 0) === $id) {
+                return ['action_token' => $matches[1], 'booking_version' => $event['extendedProps']['bookingVersion']];
+            }
+        }
+        $this->fail('Booking not present in the meeting dialog.');
+    }
+
+    private function redirectQuery(string $target, string $path, array $expected): array
+    {
+        $this->assertSame(site_url($path), explode('?', $target)[0]);
+        parse_str((string) parse_url($target, PHP_URL_QUERY), $query);
+        $this->assertNotEmpty($query['meeting_receipt']);
+        $this->assertEquals($expected, array_diff_key($query, ['meeting_receipt' => true]));
+        return $query;
+    }
+
     private function page(string $method, int $id = 0, array $query = [], ?string $path = null): string
     {
         service('renderer')->resetData();
+        \Config\Services::resetSingle('pager');
         $request = service('incomingrequest');
         $request->getUri()->setPath($path ?? ($method === 'edit' ? 'meeting/edit/' . $id : 'meeting/' . $method));
         $request->setGlobal('get', $query);
@@ -829,7 +1029,7 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         return $this->submit($method, $id, $payload, $zoom);
     }
 
-    private function submit(string $method, int $id, array $payload, ?ZoomLibrary $zoom = null): string
+    private function submit(string $method, int|string $id, array $payload, ?ZoomLibrary $zoom = null): string
     {
         $controller = new MeetingController(null, $zoom);
         $request = service('incomingrequest');

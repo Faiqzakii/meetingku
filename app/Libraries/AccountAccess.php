@@ -266,11 +266,12 @@ final readonly class AccountAccess
         $session->remove([
             'logged_in', 'pegawai_id', 'nama', 'username', 'is_admin', 'password_fingerprint', 'auth_method', 'access_version',
             'sso_menara_id', 'sso_id_token', 'sso_expires_at', 'sso_transaction', 'sso_issuer', 'redirect_url',
-            'meeting_form_tokens',
+            'meeting_form_tokens', 'meeting_action_origins',
         ]);
         $session->removeTempdata('menara_selection');
         $session->removeTempdata('menara_links');
         $session->removeTempdata('meeting_form_retries');
+        $session->removeTempdata('meeting_action_results');
         $session->regenerate(true);
     }
 }

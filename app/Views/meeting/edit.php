@@ -8,10 +8,15 @@
         <h1 class="page-title">Edit meeting</h1>
         <a href="<?= base_url('upcoming') ?>" class="btn btn-secondary">Kembali</a>
     </div>
-    <?php if ($canHandover): ?>
+    <?php if ($canHandover || $handoverError): ?>
         <section class="handover-panel" id="handover" aria-labelledby="handoverHeading">
             <h2 id="handoverHeading">Alihkan penanggung jawab</h2>
-            <p><?= esc($meeting['nama_keg']) ?> · <?= esc($meeting['nama_pegawai'] ?? 'Tanpa pemilik') ?> tidak dapat mengakses MeetingKu. Riwayat pembuat tetap tersimpan.</p>
+            <?php if ($handoverError): ?>
+                <div role="alert" class="booking-error"><?= esc($handoverError) ?></div>
+            <?php endif; ?>
+            <?php if ($canHandover): ?>
+                <p><?= esc($meeting['nama_keg']) ?> · <?= esc($meeting['nama_pegawai'] ?? 'Tanpa pemilik') ?> tidak dapat mengakses MeetingKu. Riwayat pembuat tetap tersimpan.</p>
+            <?php endif; ?>
             <?php if ($handoverEmployees): ?>
                 <form method="post" action="<?= base_url('meeting/transfer/' . $meeting['id']) ?>" id="handoverForm">
                     <?= csrf_field() ?>
@@ -27,7 +32,7 @@
                     </div>
                     <button type="submit" class="btn btn-primary">Alihkan meeting</button>
                 </form>
-            <?php else: ?>
+            <?php elseif ($canHandover): ?>
                 <p>Belum ada pegawai aktif yang dapat menerima meeting. Periksa <a href="<?= site_url('pegawai') ?>">Manajemen Pengguna</a>.</p>
             <?php endif; ?>
         </section>
@@ -36,7 +41,7 @@
         <?= csrf_field() ?>
         <input type="hidden" name="form_token" value="<?= esc($formToken, 'attr') ?>">
         <input type="hidden" name="booking_version" value="<?= esc(\App\Models\MeetingModel::formVersion($meeting), 'attr') ?>">
-        <?php if ($error = $bookingRetry['error'] ?? session()->getFlashdata('error')): ?>
+        <?php if (!$handoverError && ($error = $bookingRetry['error'] ?? session()->getFlashdata('error'))): ?>
             <div role="alert" class="booking-error">
                 <?= esc($error) ?>
                 <?php foreach ($bookingRetry['errors'] ?? [] as $message): ?>

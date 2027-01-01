@@ -29,6 +29,31 @@ final class MenaraClientTest extends CIUnitTestCase
         ], $requests);
     }
 
+    public function testRejectsInvalidJsonShapesBeforeReturningAPage(): void
+    {
+        foreach ([
+            '[]',
+            '{"hasMore":false}',
+            '{"data":[null]}',
+            '{"data":[[]]}',
+            '{"data":[{"action":"DELETE"}]}',
+            '{"data":[{"action":"UPDATE","pegawai":[]}]}',
+            '{"data":[{"action":"UPDATE","pegawai":{"id":"private","unitKerja":"private"}}]}',
+        ] as $body) {
+            $client = new MenaraClient('https://menara.example', 'fixture', static function ($url, $options) use ($body) {
+                $options[CURLOPT_WRITEFUNCTION](null, $body);
+                return 200;
+            });
+            try {
+                $client('changes', ['since' => 'old']);
+                $this->fail('Malformed response accepted.');
+            } catch (RuntimeException $error) {
+                $this->assertStringNotContainsString('private', $error->getMessage());
+                $this->assertStringNotContainsString('fixture', $error->getMessage());
+            }
+        }
+    }
+
     public function testDoesNotExposeBodyOrAcceptRedirectAndProviderErrors(): void
     {
         foreach ([0, 200, 302, 401, 403, 503] as $status) {

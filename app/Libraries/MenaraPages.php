@@ -6,7 +6,7 @@ use RuntimeException;
 
 final class MenaraPages
 {
-    private const LIMIT = 500;
+    public const LIMIT = 500;
     private const MAX_PAGES = 100;
 
     public static function snapshot(callable $fetch): array

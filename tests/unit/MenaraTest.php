@@ -837,6 +837,80 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame('Nama', $this->row('pegawai', ['id' => 8])['nama']);
     }
 
+    public function testRawSnapshotAndSparseChangesDistinguishEmptyUnitObjectFromNull(): void
+    {
+        $this->directory->sync($this->client(
+            '{"snapshotCursor":"s","hasMore":false,"data":[{"id":"a","unitKerja":{"code":"A"}}]}',
+        ));
+        $this->assertSame('s', $this->directory->state()['cursor']);
+        $this->assertSame('A', $this->row('menara_pegawai')['unit_code']);
+
+        $this->directory->sync($this->client(
+            '{"nextCursor":"c","hasMore":false,"data":[{"action":"UPDATE","pegawai":{"id":"a","unitKerja":{}}}]}',
+        ));
+        $this->assertSame('A', $this->row('menara_pegawai')['unit_code']);
+        $this->directory->sync($this->client('{"nextCursor":"empty","hasMore":false,"data":[]}'));
+        $this->assertSame('empty', $this->directory->state()['cursor']);
+        $this->directory->sync($this->client(
+            '{"nextCursor":"end","hasMore":false,"data":[{"action":"UPDATE","pegawai":{"id":"a","unitKerja":null}}]}',
+        ));
+        $this->assertNull($this->row('menara_pegawai')['unit_code']);
+    }
+
+    public function testMalformedRawChangesKeepCursorRequestAndDirectoryIntact(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a')]));
+        $this->directory->request();
+        $state = $this->directory->state();
+        $employee = $this->row('menara_pegawai');
+        foreach ([
+            '{}',
+            '{"0":{"action":"DELETE","pegawai":{"id":"a"}}}',
+            '[[]]',
+            '[{"action":"UPDATE","pegawai":[]}]',
+            '[{"action":"UPDATE","pegawai":{"id":"a","unitKerja":[]}}]',
+            '[{"action":"UPDATE","pegawai":{"id":"a","unitKerja":[{"code":"private"}]}}]',
+        ] as $index => $data) {
+            $this->reject($this->client('{"nextCursor":"new","hasMore":false,"data":' . $data . '}'));
+            $this->assertSame($state, $this->directory->state());
+            $this->assertSame($employee, $this->row('menara_pegawai'));
+            $this->assertSame($index + 1, $this->db->table('menara_sync_runs')->where('status', 'failed')->countAllResults());
+        }
+    }
+
+    public function testMalformedRawSnapshotCannotCommitEvenItsValidFirstPage(): void
+    {
+        $state = $this->directory->state();
+        foreach (['[]', '{"0":{"id":"b"}}', '[[]]', '[{"id":"b","unitKerja":[]}]'] as $index => $data) {
+            $this->reject($this->client(
+                '{"snapshotCursor":"new","hasMore":true,"nextAfterId":"a","data":[{"id":"a"}]}',
+                '{"hasMore":false,"data":' . $data . '}',
+            ));
+            $this->assertSame($state, $this->directory->state());
+            $this->assertSame(0, $this->db->table('menara_pegawai')->countAllResults());
+            $this->assertSame($index + 1, $this->db->table('menara_sync_runs')->where('status', 'failed')->countAllResults());
+        }
+    }
+
+    public function testMalformedLaterRawChangesKeepOnlyTheLastCommittedPage(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a')]));
+        $this->directory->request();
+        $state = $this->directory->state();
+        $this->reject($this->client(
+            '{"nextCursor":"mid","hasMore":true,"data":[{"action":"UPDATE","pegawai":{"id":"a","status":"CUTI"}}]}',
+            '{"nextCursor":"end","hasMore":false,"data":[{"action":"DELETE","pegawai":{"id":"a"}},'
+                . '{"action":"INSERT","pegawai":{"id":"b","unitKerja":[]}}]}',
+        ));
+        $state['cursor'] = 'mid';
+        $state['revision']++;
+        $this->assertSame($state, $this->directory->state());
+        $this->assertSame(1, $this->db->table('menara_pegawai')->countAllResults());
+        $this->assertSame('CUTI', $this->row('menara_pegawai')['status']);
+        $this->assertSame(0, $this->row('menara_pegawai')['deleted']);
+        $this->assertSame('failed', $this->row('menara_sync_runs', ['kind' => 'changes'])['status']);
+    }
+
     public function testSnapshotStoresUnitCodeAndIgnoresUnknownFields(): void
     {
         $this->directory->sync(fn () => $this->snapshot('v1', [[
@@ -1059,6 +1133,14 @@ final class MenaraTest extends CIUnitTestCase
                 $this->assertStringNotContainsString('key', $e->getMessage());
             }
         }
+    }
+
+    private function client(string ...$pages): MenaraClient
+    {
+        return new MenaraClient('https://menara.example', 'fixture', static function ($url, $options) use (&$pages) {
+            $options[CURLOPT_WRITEFUNCTION](null, array_shift($pages));
+            return 200;
+        });
     }
 
     private function employee(string $id): array

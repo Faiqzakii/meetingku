@@ -74,6 +74,8 @@ MeetingKu adalah aplikasi manajemen rapat berbasis CodeIgniter 4 untuk menjadwal
 
 Jika penyimpanan gagal, perbaiki isian pada formulir yang sama. Saat beberapa tab terbuka, isian edit tidak berpindah ke rapat lain atau ke **Buat meeting**. Jika rapat sudah berubah, periksa data terbaru sebelum mengedit lagi.
 
+Setelah mengubah status, Anda kembali ke kalender atau daftar dengan tanggal, filter dan halaman yang tadi dibuka. Saat admin menyetujui rapat **Online** atau **Hybrid**, pilihan **Kirim Zoom** dan **Tautan manual** tetap muncul meski rapat sudah keluar dari daftar **Menunggu**. Jika pengalihan gagal, periksa pesan di halaman edit rapat yang sama, bukan di tab lain.
+
 Jika pilihan fasilitas tidak valid, pilih kembali fasilitas dan isi **Lainnya** dengan teks. Rapat tidak disimpan dan notifikasi WhatsApp tidak dikirim sampai isian valid. Pada rapat lama, daftar hanya menampilkan fasilitas yang berupa teks.
 
 ### Agenda Ruangan
@@ -162,6 +164,7 @@ Di Coolify, aktifkan profil Compose `menara` (`COMPOSE_PROFILES=menara` pada pro
 
 - Tanpa cursor, `menara:sync` memuat snapshot penuh. Scheduler mengambil perubahan setiap 10 menit dan memuat snapshot harian mulai pukul 02:35 WITA, termasuk jika proses baru hidup setelah jadwal. Perubahan status di sumber baru berlaku di MeetingKu setelah tersalin. Kegagalan sinkronisasi bisa memperpanjang jeda. Bila mendesak, nonaktifkan akun di MeetingKu segera.
 - Setiap halaman perubahan tersimpan bersama cursor. Saat snapshot harian, penjadwal membaca riwayat sejak cursor sebelumnya untuk mendeteksi pegawai yang keluar lalu kembali. Sebelum memperbarui akun tertaut, sinkronisasi melengkapi status, NIP, nama dan kode unit yang tidak dikirim dalam snapshot dengan nilai terakhir masing-masing di riwayat. Jika keduanya tidak mengirim suatu kolom, nilai lama tetap berlaku. Nilai `null` mengosongkan kolom. Pada pemuatan awal direktori kosong, pegawai tanpa status belum mendapat akses.
+- Menara harus mengirim `data` berupa daftar. Jika Menara mengirim objek, termasuk `{}`, sinkronisasi gagal dan cursor tetap di halaman terakhir yang berhasil disimpan. Daftar kosong `[]` sah untuk halaman perubahan.
 - Jika gagal, periksa kunci, izin, jaringan dan TLS, lalu jalankan kembali `php spark menara:sync`. Snapshot kosong, tidak lengkap, berulang, atau kehilangan lebih dari separuh pegawai yang belum terhapus ditolak. Hubungi admin Menara, jangan kosongkan tabel. Pegawai yang hilang dari snapshot valid ditandai terhapus, bukan dihapus permanen.
 - Jalankan `php spark menara:sync --snapshot` dari runtime Menara untuk memuat ulang direktori. Jika ada ID lokal yang tidak muncul atau ada kolom yang tidak dikirim, snapshot manual memerlukan riwayat dari cursor lama. Perubahan pada pegawai yang hilang atau terhapus tetap disimpan tanpa mengaktifkannya kembali.
 - Sinkronisasi menyimpan cursor snapshot. Jika riwayat yang melengkapi data berakhir di cursor berbeda, MeetingKu membaca ulang seluruh perubahan sejak snapshot sebelum memperbarui akun tertaut. Dalam hal ini, snapshot dan perubahan lanjutan disimpan bersama cursor terakhir perubahan tersebut. Jika rekonsiliasi gagal, direktori dan cursor tidak berubah.

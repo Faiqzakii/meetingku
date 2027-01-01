@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Return failed meeting edits to the original meeting and failed creations to the original calendar or schedule. Other tabs no longer inherit the form values. If the meeting changed, the editor shows the latest data instead.
+- Keep meeting actions on the original calendar or filtered list across tabs. Approving an Online or Hybrid meeting still shows the Zoom options after it leaves the pending list. Failed transfers return to the same meeting.
+- Stop Menara sync at the last saved page when `data` is an object, including `{}`. Empty change lists (`[]`) remain valid.
 - Reject invalid facility selections before saving or queuing WhatsApp messages. Meeting lists and forms skip non-text entries in older bookings. Older facility formats no longer cancel queued notices for unchanged meetings.
 - Require a valid Menara cursor, a complete snapshot within 36 hours and a successful latest sync within 30 minutes for SSO activation, additions, links and ID replacements. Requests pending for more than 10 minutes also block these actions. Emergency sign-in and disabling SSO remain available. Review the local account and role in SSO settings before confirming. `menara:link` stays read-only unless given a single bare `--apply`.
 - Reject invalid `menara:sync` arguments, including `--snapshot false` and `--snapshot 0`. Use no options, `--snapshot` or `--snapshot --skip-history` without values.

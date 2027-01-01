@@ -89,18 +89,97 @@ class MeetingController extends Controller
 
     private const STALE_FORM = 'Meeting sudah berubah atau form telah dikirim. Periksa data terbaru.';
 
-    private function createForm(string $page, array $filters): array
+    private function meetingTarget(string $path, array $filters): string
+    {
+        $query = http_build_query($filters);
+        return $path . ($query === '' ? '' : '?' . $query);
+    }
+
+    private function meetingDialogs(string $page, array $filters, array $events, ?string $start = null, ?string $end = null): array
     {
         if (!session('logged_in')) {
-            return ['formToken' => null, 'bookingRetry' => null];
+            return ['events' => $events, 'formToken' => null, 'bookingRetry' => null, 'actionResult' => null, 'approvedMeeting' => null];
         }
 
-        $path = trim($this->request->getUri()->getRoutePath(), '/');
-        $target = $page === 'calendar'
-            ? ($path === '' ? '/' : 'meeting/calendar')
-            : ($path === 'upcoming' ? 'upcoming' : 'meeting/upcoming');
-        $query = http_build_query($filters);
-        return $this->bookingForm('create', $target . ($query === '' ? '' : '?' . $query));
+        $route = trim($this->request->getUri()->getRoutePath(), '/');
+        $path = match ($page) {
+            'calendar' => $route === '' ? '/' : 'meeting/calendar',
+            'upcoming' => $route === 'upcoming' ? 'upcoming' : 'meeting/upcoming',
+            'all' => 'meeting/all',
+        };
+        $target = $this->meetingTarget($path, $filters);
+        $actionResult = $this->takeActionResult($target);
+        $approvedMeeting = $this->approvedMeeting($actionResult['approvedId'] ?? null);
+
+        // The page token selects a return destination, never permission to act on a booking.
+        $actor = (int) session('pegawai_id');
+        $admin = $this->isAdmin();
+        $actionToken = bin2hex(random_bytes(16));
+        $origins = session()->get('meeting_action_origins') ?? [];
+        $origins[$actionToken] = compact('actor', 'admin', 'path', 'filters', 'start', 'end');
+        session()->set('meeting_action_origins', array_slice($origins, -20, null, true));
+
+        $data = compact('events', 'actionToken', 'actionResult', 'approvedMeeting');
+        return $page === 'all' ? $data : $data + $this->bookingForm('create', $target);
+    }
+
+    private function dialogTarget(): string
+    {
+        $token = $this->request->getPost('action_token');
+        $origins = session()->get('meeting_action_origins') ?? [];
+        $origin = is_string($token) ? ($origins[$token] ?? null) : null;
+        if (!$origin || $origin['actor'] !== (int) session('pegawai_id') || $origin['admin'] !== $this->isAdmin()) {
+            return 'upcoming';
+        }
+        unset($origins[$token]);
+        session()->set('meeting_action_origins', $origins);
+
+        // Calendar day selection changes in the browser without a new page request.
+        if ($origin['start'] !== null) {
+            $day = $this->validDate($this->request->getPost('calendar_day'))?->format('Y-m-d');
+            if ($day !== null && $day >= $origin['start'] && $day < $origin['end']) {
+                $origin['filters']['date'] = $day;
+            }
+        }
+        return $this->meetingTarget($origin['path'], $origin['filters']);
+    }
+
+    private function actionRedirect(
+        ?string $error = null,
+        ?string $success = null,
+        ?string $title = null,
+        ?int $approvedId = null,
+        ?string $target = null,
+    ): RedirectResponse {
+        $target ??= $this->dialogTarget();
+        $actor = (int) session('pegawai_id');
+        $admin = $this->isAdmin();
+        $expires = time() + 300;
+        // Unlike flashdata, this result survives intervening requests, even to the same page.
+        $receipt = bin2hex(random_bytes(8));
+        $results = session()->getTempdata('meeting_action_results') ?? [];
+        $results[$receipt] = compact('target', 'actor', 'admin', 'error', 'success', 'title', 'approvedId', 'expires');
+        session()->setTempdata('meeting_action_results', array_slice($results, -20, null, true), 300);
+        $separator = str_contains($target, '?') ? '&' : '?';
+        $anchor = str_starts_with($target, 'meeting/edit/') ? '#handover' : '';
+        return redirect()->to($target . $separator . 'meeting_receipt=' . $receipt . $anchor)->withCookies();
+    }
+
+    private function takeActionResult(string $target): ?array
+    {
+        $receipt = $this->request->getGet('meeting_receipt');
+        if (!is_string($receipt)) {
+            return null;
+        }
+        $results = session()->getTempdata('meeting_action_results');
+        $result = $results[$receipt] ?? null;
+        if (!$result || $result['target'] !== $target || $result['actor'] !== (int) session('pegawai_id')
+            || $result['admin'] !== $this->isAdmin() || $result['expires'] <= time()) {
+            return null;
+        }
+        unset($results[$receipt]);
+        session()->set('meeting_action_results', $results);
+        return $result;
     }
 
     private function bookingForm(string $action, string $target, ?string $version = null): array
@@ -111,7 +190,7 @@ class MeetingController extends Controller
         $tokens[$token] = compact('actor', 'action', 'target', 'version');
         session()->set('meeting_form_tokens', array_slice($tokens, -20, null, true));
 
-        $retry = $this->takeRetry($target);
+        $retry = $this->request->getGet('meeting_receipt') === null ? $this->takeRetry($target) : null;
         if ($retry !== null && $retry['version'] !== $version) {
             $retry = ['error' => self::STALE_FORM];
         }
@@ -648,9 +727,10 @@ class MeetingController extends Controller
             'timeGridWeek' => 7,
             'timeGridDay' => 1,
         };
+        $end = $start->modify("+$days days");
         $rows = $this->meetingModel->calendarMeetings(
             $start->format('Y-m-d H:i:s'),
-            $start->modify("+$days days")->format('Y-m-d H:i:s'),
+            $end->format('Y-m-d H:i:s'),
             $roomId,
             $loggedIn,
             $admin,
@@ -659,27 +739,25 @@ class MeetingController extends Controller
             $this->response->setHeader('Cache-Control', 'private, no-store');
         }
 
+        $events = array_map(fn (array $row): array => $this->calendarEvent($row, $viewerId, $admin), $rows);
         return view('meeting/calendar', [
             'pageTitle' => 'Kalender',
             'calendarDate' => $date->format('Y-m-d'),
             'calendarStart' => $start->format('Y-m-d'),
             'calendarDays' => $days,
             'calendarView' => $view,
-            'events' => array_map(fn (array $row): array => $this->calendarEvent($row, $viewerId, $admin), $rows),
-            'approvedMeeting' => $this->approvedMeeting(),
             'roomId' => $roomId,
             'ruangan' => $this->ruanganModel->getActiveRooms(),
             'isAdmin' => $admin,
-        ] + $this->createForm('calendar', [
+        ] + $this->meetingDialogs('calendar', [
             'date' => $this->request->getGet('date') !== null ? $date->format('Y-m-d') : null,
             'view' => $this->request->getGet('view') !== null ? $view : null,
             'room' => $roomId,
-        ]));
+        ], $events, $start->format('Y-m-d'), $end->format('Y-m-d')));
     }
 
-    private function approvedMeeting(): ?array
+    private function approvedMeeting(?int $id): ?array
     {
-        $id = session()->getFlashdata('approved_meeting_id');
         if (!$id || !session()->get('logged_in') || !$this->isAdmin()) {
             return null;
         }
@@ -750,23 +828,28 @@ class MeetingController extends Controller
         $data['roomId'] = $roomId;
         $data['isAdmin'] = $loggedIn && $this->isAdmin();
         $data['pageTitle'] = 'Meeting terjadwal';
-        $filters = ['room' => $roomId];
-        foreach (['page_today', 'page_upcoming'] as $key) {
-            $filters[$key] = filter_var($this->request->getGet($key), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null;
-        }
-        $data += $this->createForm('upcoming', $filters);
-        $data['approvedMeeting'] = $this->approvedMeeting();
+        $filters = ['room' => $roomId] + $this->pageNumbers(['page_today', 'page_upcoming']);
         $viewerId = $loggedIn ? (int) session()->get('pegawai_id') : null;
-        $data['events'] = [];
+        $events = [];
         foreach (['today_meetings', 'upcoming_meetings'] as $group) {
             foreach ($data[$group] as $row) {
-                $data['events'][] = $this->calendarEvent($row, $viewerId, $data['isAdmin']);
+                $events[] = $this->calendarEvent($row, $viewerId, $data['isAdmin']);
             }
         }
+        $data += $this->meetingDialogs('upcoming', $filters, $events);
         if ($loggedIn) {
             $this->response->setHeader('Cache-Control', 'private, no-store');
         }
         return view('meeting/upcoming', $data);
+    }
+
+    private function pageNumbers(array $keys): array
+    {
+        $pages = [];
+        foreach ($keys as $key) {
+            $pages[$key] = filter_var($this->request->getGet($key), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null;
+        }
+        return $pages;
     }
 
     private function requestedRoomId(): ?int
@@ -777,9 +860,11 @@ class MeetingController extends Controller
     private function queryDate(string $name, DateTimeImmutable $default): ?DateTimeImmutable
     {
         $raw = $this->request->getGet($name);
-        if ($raw === null || $raw === '') {
-            return $default;
-        }
+        return $raw === null || $raw === '' ? $default : $this->validDate($raw);
+    }
+
+    private function validDate(mixed $raw): ?DateTimeImmutable
+    {
         if (!is_string($raw) || !preg_match('/^[1-9]\d{3}-\d{2}-\d{2}$/D', $raw) || $raw >= '9999-01-01') {
             return null;
         }
@@ -845,8 +930,12 @@ class MeetingController extends Controller
         $data['handoverCount'] = $data['handoverMode'] ? service('pager')->getTotal('handover') : $handover->countAllResults();
         $data['pageTitle'] = 'Semua kegiatan';
         $data['isAdmin'] = true;
-        $data['approvedMeeting'] = $this->approvedMeeting();
-        $data['events'] = array_map(fn (array $row): array => $this->calendarEvent($row, null, true), $data['meetings']);
+        $filters = array_intersect_key($data['filters'], $this->request->getGet()) + $this->pageNumbers(['page']);
+        if ($data['handoverMode']) {
+            $filters += ['handover' => '1'] + $this->pageNumbers(['page_handover']);
+        }
+        $events = array_map(fn (array $row): array => $this->calendarEvent($row, null, true), $data['meetings']);
+        $data += $this->meetingDialogs('all', $filters, $events);
         $data['pager'] = service('pager')->only(['page', 'start_date', 'end_date', 'status', 'q', 'range', 'handover', 'page_handover']);
         return view('meeting/all', $data);
     }
@@ -934,7 +1023,12 @@ class MeetingController extends Controller
         }
 
         $meeting = $this->meetingModel->getMeetingDetails($id);
+        $target = 'meeting/edit/' . ($meeting['id'] ?? $id);
+        $handoverError = $this->takeActionResult($target)['error'] ?? null;
         if (!$meeting) {
+            if ($handoverError !== null) {
+                return $this->actionRedirect(error: 'Meeting tidak ditemukan', target: 'meeting/all?handover=1');
+            }
             return redirect()->to('/upcoming')->with('error', 'Meeting tidak ditemukan');
         }
 
@@ -954,7 +1048,8 @@ class MeetingController extends Controller
         $data['canHandover'] = $this->isAdmin() && in_array($meeting['status'], ['pending', 'approved'], true)
             && strtotime($meeting['waktu_selesai']) > time() && !$this->ownerMayUseApp((int) ($meeting['pegawai_id'] ?? 0));
         $data['handoverEmployees'] = $data['canHandover'] ? $this->assignableEmployees() : [];
-        $data += $this->bookingForm('edit:' . $meeting['id'], 'meeting/edit/' . $meeting['id'], MeetingModel::formVersion($meeting));
+        $data['handoverError'] = $handoverError;
+        $data += $this->bookingForm('edit:' . $meeting['id'], $target, MeetingModel::formVersion($meeting));
         $data['pageTitle'] = 'Edit meeting';
         return view('meeting/edit', $data);
     }
@@ -1070,17 +1165,18 @@ class MeetingController extends Controller
         }
         $meeting = $this->meetingModel->find($id);
         if (!$meeting) {
-            return redirect()->back()->with('error', 'Meeting tidak ditemukan');
+            return $this->actionRedirect(error: 'Meeting tidak ditemukan', target: 'meeting/all?handover=1');
         }
+        $target = 'meeting/edit/' . $meeting['id'];
         if (!in_array($meeting['status'], ['pending', 'approved'], true) || strtotime($meeting['waktu_selesai']) <= time()) {
-            return redirect()->back()->with('error', 'Hanya meeting mendatang yang dapat dialihkan.');
+            return $this->actionRedirect(error: 'Hanya meeting mendatang yang dapat dialihkan.', target: $target);
         }
         $targetId = filter_var($this->request->getPost('pegawai_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if ($targetId === false) {
-            return redirect()->back()->with('error', 'Pilih pegawai penerima yang valid.');
+            return $this->actionRedirect(error: 'Pilih pegawai penerima yang valid.', target: $target);
         }
         if (!$this->matchesBookingVersion($meeting)) {
-            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum mengalihkan.');
+            return $this->actionRedirect(error: 'Meeting sudah berubah. Muat ulang sebelum mengalihkan.', target: $target);
         }
         try {
             $result = $this->meetingModel->withZoomLocks((int) $id, [$meeting['zoom_meeting_id'] ?? ''], function () use ($id, $meeting, $targetId): bool {
@@ -1127,9 +1223,9 @@ class MeetingController extends Controller
             $result = false;
         }
         if (!$result) {
-            return redirect()->back()->with('error', 'Meeting gagal dialihkan. Muat ulang data dan pilih pegawai aktif.');
+            return $this->actionRedirect(error: 'Meeting gagal dialihkan. Muat ulang data dan pilih pegawai aktif.', target: $target);
         }
-        return redirect()->to('meeting/all?handover=1')->withCookies()->with('success', 'Penanggung jawab meeting berhasil dialihkan.');
+        return $this->actionRedirect(success: 'Penanggung jawab meeting berhasil dialihkan.', target: 'meeting/all?handover=1');
     }
 
     public function delete($id = null)
@@ -1140,16 +1236,16 @@ class MeetingController extends Controller
 
         $meeting = $this->meetingModel->find($id);
         if (!$meeting) {
-            return redirect()->to('/meeting/upcoming')->with('error', 'Meeting tidak ditemukan');
+            return $this->actionRedirect(error: 'Meeting tidak ditemukan');
         }
 
         $currentPegawaiId = (int) session()->get('pegawai_id');
         if (!$this->isAdmin() && ((int) $meeting['pegawai_id'] !== $currentPegawaiId
             || !$this->ownerIsEligible($currentPegawaiId))) {
-            return redirect()->back()->with('error', 'Anda tidak memiliki akses untuk menghapus meeting ini');
+            return $this->actionRedirect(error: 'Anda tidak memiliki akses untuk menghapus meeting ini');
         }
         if (!$this->matchesBookingVersion($meeting)) {
-            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum menghapus.');
+            return $this->actionRedirect(error: 'Meeting sudah berubah. Muat ulang sebelum menghapus.');
         }
 
         try {
@@ -1172,21 +1268,21 @@ class MeetingController extends Controller
                     : 'Meeting dihapus. Penghapusan sesi Zoom lama belum tuntas.';
             });
             if ($result === false) {
-                return redirect()->back()->with('error', 'Gagal menghapus meeting.');
+                return $this->actionRedirect(error: 'Gagal menghapus meeting.');
             }
         } catch (\Throwable $e) {
             log_message('error', 'Meeting deletion failed: ' . $e->getMessage());
-            return redirect()->back()->with('error', 'Gagal menghapus meeting.');
+            return $this->actionRedirect(error: 'Gagal menghapus meeting.');
         }
 
-        return redirect()->back()->with('success', $result)->with('meeting_result', 'Meeting dihapus');
+        return $this->actionRedirect(success: $result, title: 'Meeting dihapus');
     }
 
     public function updateStatus($id = null)
     {
         $meeting = $this->meetingModel->find($id);
         if (!$meeting) {
-            return redirect()->to('/upcoming')->with('error', 'Meeting tidak ditemukan');
+            return $this->actionRedirect(error: 'Meeting tidak ditemukan');
         }
 
         $status = $this->request->getPost('status');
@@ -1195,18 +1291,18 @@ class MeetingController extends Controller
 
         if (!$this->isAdmin()) {
             if (!$isOwner || $status !== 'cancelled') {
-                return redirect()->back()->with('error', 'Anda tidak memiliki akses untuk mengubah status meeting ini');
+                return $this->actionRedirect(error: 'Anda tidak memiliki akses untuk mengubah status meeting ini');
             }
         }
 
         if (!in_array($status, ['approved', 'rejected', 'pending', 'cancelled'], true)) {
-            return redirect()->back()->with('error', 'Status tidak valid');
+            return $this->actionRedirect(error: 'Status tidak valid');
         }
         if (!$this->matchesBookingVersion($meeting)) {
-            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum mengubah status.');
+            return $this->actionRedirect(error: 'Meeting sudah berubah. Muat ulang sebelum mengubah status.');
         }
         if ($status === $meeting['status']) {
-            return redirect()->back();
+            return $this->actionRedirect();
         }
 
         try {
@@ -1295,58 +1391,56 @@ class MeetingController extends Controller
                     ? $message : $message . ' Penghapusan sesi Zoom lama belum tuntas.';
             });
             if ($result === false) {
-                return redirect()->back()->with('error', 'Status gagal diubah. Periksa ruangan dan jadwal meeting.');
+                return $this->actionRedirect(error: 'Status gagal diubah. Periksa ruangan dan jadwal meeting.');
             }
 
-            $response = redirect()->back()->with('success', $result);
-            if ($status === 'approved') {
-                $response->with('approved_meeting_id', (int) $id);
-            } elseif ($status === 'rejected') {
-                $response->with('meeting_result', 'Meeting ditolak');
-            }
-            return $response;
+            return $this->actionRedirect(
+                success: $result,
+                title: $status === 'rejected' ? 'Meeting ditolak' : null,
+                approvedId: $status === 'approved' ? (int) $meeting['id'] : null,
+            );
         } catch (\Exception $e) {
             log_message('error', 'Meeting status update failed: ' . $e->getMessage());
-            return redirect()->back()->with('error', 'Gagal mengupdate status meeting. Muat ulang halaman dan coba lagi.');
+            return $this->actionRedirect(error: 'Gagal mengupdate status meeting. Muat ulang halaman dan coba lagi.');
         }
     }
 
     public function sendZoom($id = null)
     {
         if (!$this->isAdmin()) {
-            return redirect()->back()->with('error', 'Hanya admin yang dapat mengirim link Zoom');
+            return $this->actionRedirect(error: 'Hanya admin yang dapat mengirim link Zoom');
         }
 
         $meeting = $this->meetingModel->find($id);
         if (!$meeting) {
-            return redirect()->back()->with('error', 'Meeting tidak ditemukan');
+            return $this->actionRedirect(error: 'Meeting tidak ditemukan');
         }
         if (!$this->matchesBookingVersion($meeting)) {
-            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum membuat Zoom.');
+            return $this->actionRedirect(error: 'Meeting sudah berubah. Muat ulang sebelum membuat Zoom.');
         }
 
         if ($meeting['status'] !== 'approved') {
-            return redirect()->back()->with('error', 'Meeting harus disetujui terlebih dahulu');
+            return $this->actionRedirect(error: 'Meeting harus disetujui terlebih dahulu');
         }
         if (empty($meeting['pegawai_id']) || !$this->ownerIsEligible((int) $meeting['pegawai_id'])) {
-            return redirect()->back()->with('error', 'Pemilik meeting tidak lagi memenuhi syarat akses. Alihkan meeting terlebih dahulu.');
+            return $this->actionRedirect(error: 'Pemilik meeting tidak lagi memenuhi syarat akses. Alihkan meeting terlebih dahulu.');
         }
 
         if (strtotime($meeting['waktu_selesai']) <= time()) {
-            return redirect()->back()->with('error', 'Tidak bisa membuat Zoom — meeting sudah selesai/lewat');
+            return $this->actionRedirect(error: 'Tidak bisa membuat Zoom — meeting sudah selesai/lewat');
         }
 
         if (!empty($meeting['zoom_meeting_id'])) {
-            return redirect()->back()->with('error', 'Zoom meeting sudah dibuat untuk meeting ini');
+            return $this->actionRedirect(error: 'Zoom meeting sudah dibuat untuk meeting ini');
         }
 
         $ruangan = $this->ruanganModel->find($meeting['ruangan_id']);
         if (!$ruangan || !in_array($ruangan['tipe'], ['Online', 'Hybrid'])) {
-            return redirect()->back()->with('error', 'Ruangan bukan tipe Online/Hybrid');
+            return $this->actionRedirect(error: 'Ruangan bukan tipe Online/Hybrid');
         }
 
         if (!$this->zoomLibrary->isEnabled()) {
-            return redirect()->back()->with('error', 'Integrasi Zoom belum dikonfigurasi');
+            return $this->actionRedirect(error: 'Integrasi Zoom belum dikonfigurasi');
         }
 
         try {
@@ -1375,7 +1469,7 @@ class MeetingController extends Controller
                 return $notice;
             });
             if ($notice === null) {
-                return redirect()->back()->with('error', 'Zoom belum terhubung. Periksa zoom:reconcile list sebelum mencoba lagi.');
+                return $this->actionRedirect(error: 'Zoom belum terhubung. Periksa zoom:reconcile list sebelum mencoba lagi.');
             }
 
             $conflicts = $this->meetingModel->getConflictingZoomMeetings(
@@ -1390,58 +1484,57 @@ class MeetingController extends Controller
                 $successMsg .= '. ⚠️ PERHATIAN: Ada Zoom lain di waktu yang sama: ' . implode(', ', $conflictNames);
             }
 
-            return redirect()->back()->with('success', $successMsg)->with('meeting_result', 'Sesi Zoom dibuat');
+            return $this->actionRedirect(success: $successMsg, title: 'Sesi Zoom dibuat');
         } catch (\Exception $e) {
             log_message('error', 'Exception during sendZoom: ' . $e->getMessage());
-            return redirect()->back()
-                ->with('error', 'Gagal membuat Zoom meeting. Muat ulang halaman dan coba lagi.');
+            return $this->actionRedirect(error: 'Gagal membuat Zoom meeting. Muat ulang halaman dan coba lagi.');
         }
     }
 
     public function updateManualZoomJoin($id = null)
     {
         if (!$this->isAdmin()) {
-            return redirect()->back()->with('error', 'Hanya admin yang dapat menginput link Zoom manual');
+            return $this->actionRedirect(error: 'Hanya admin yang dapat menginput link Zoom manual');
         }
 
         $meeting = $this->meetingModel->find($id);
         if (!$meeting) {
-            return redirect()->back()->with('error', 'Meeting tidak ditemukan');
+            return $this->actionRedirect(error: 'Meeting tidak ditemukan');
         }
         if (!$this->matchesBookingVersion($meeting)) {
-            return redirect()->back()->with('error', 'Meeting sudah berubah. Muat ulang sebelum menyimpan link Zoom.');
+            return $this->actionRedirect(error: 'Meeting sudah berubah. Muat ulang sebelum menyimpan link Zoom.');
         }
 
         if ($meeting['status'] !== 'approved') {
-            return redirect()->back()->with('error', 'Link Zoom manual hanya bisa diinput untuk meeting approved');
+            return $this->actionRedirect(error: 'Link Zoom manual hanya bisa diinput untuk meeting approved');
         }
         if (empty($meeting['pegawai_id']) || !$this->ownerIsEligible((int) $meeting['pegawai_id'])) {
-            return redirect()->back()->with('error', 'Pemilik meeting tidak lagi memenuhi syarat akses. Alihkan meeting terlebih dahulu.');
+            return $this->actionRedirect(error: 'Pemilik meeting tidak lagi memenuhi syarat akses. Alihkan meeting terlebih dahulu.');
         }
 
         $ruangan = $this->ruanganModel->find($meeting['ruangan_id']);
         if (!$ruangan || !in_array($ruangan['tipe'], ['Online', 'Hybrid'])) {
-            return redirect()->back()->with('error', 'Link Zoom manual hanya untuk ruangan Online/Hybrid');
+            return $this->actionRedirect(error: 'Link Zoom manual hanya untuk ruangan Online/Hybrid');
         }
 
         if (strtotime($meeting['waktu_selesai']) <= time()) {
-            return redirect()->back()->with('error', 'Meeting sudah selesai, link Zoom tidak dapat diubah');
+            return $this->actionRedirect(error: 'Meeting sudah selesai, link Zoom tidak dapat diubah');
         }
 
         $zoomJoinUrl = trim((string) $this->request->getPost('zoom_join_url'));
         if ($zoomJoinUrl === '') {
-            return redirect()->back()->with('error', 'Link Zoom wajib diisi');
+            return $this->actionRedirect(error: 'Link Zoom wajib diisi');
         }
 
         if (!filter_var($zoomJoinUrl, FILTER_VALIDATE_URL)) {
-            return redirect()->back()->with('error', 'Format URL tidak valid');
+            return $this->actionRedirect(error: 'Format URL tidak valid');
         }
 
         $parts = parse_url($zoomJoinUrl);
         $scheme = strtolower($parts['scheme'] ?? '');
         $host = strtolower($parts['host'] ?? '');
         if (!in_array($scheme, ['http', 'https'], true) || !preg_match('/(^|\.)zoom\.us$/', $host)) {
-            return redirect()->back()->with('error', 'URL harus menggunakan domain Zoom (zoom.us)');
+            return $this->actionRedirect(error: 'URL harus menggunakan domain Zoom (zoom.us)');
         }
 
         $this->meetingModel->setValidationRules([]);
@@ -1488,13 +1581,13 @@ class MeetingController extends Controller
             });
         } catch (\Exception $e) {
             log_message('error', 'Manual Zoom update failed: ' . $e->getMessage());
-            return redirect()->back()->with('error', 'Gagal menyimpan link Zoom manual. Muat ulang halaman dan coba lagi.');
+            return $this->actionRedirect(error: 'Gagal menyimpan link Zoom manual. Muat ulang halaman dan coba lagi.');
         }
         if ($message === false) {
-            return redirect()->back()->with('error', 'Gagal menyimpan link Zoom manual.');
+            return $this->actionRedirect(error: 'Gagal menyimpan link Zoom manual.');
         }
 
-        return redirect()->back()->with('success', $message)->with('meeting_result', 'Tautan tersimpan');
+        return $this->actionRedirect(success: $message, title: 'Tautan tersimpan');
     }
 
     public function refreshZoom($id = null)

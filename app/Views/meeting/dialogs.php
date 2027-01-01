@@ -1,9 +1,15 @@
 <?php
     $canCreate = isset($formToken);
-    $error = session()->getFlashdata('error');
     $retryCreate = $canCreate && isset($bookingRetry['input']);
-    $success = session()->getFlashdata('success');
-    $resultTitle = session()->getFlashdata('meeting_result');
+    if ($actionResult !== null) {
+        $error = $actionResult['error'];
+        $success = $actionResult['success'];
+        $resultTitle = $actionResult['title'];
+    } else {
+        $error = session()->getFlashdata('error');
+        $success = session()->getFlashdata('success');
+        $resultTitle = session()->getFlashdata('meeting_result');
+    }
     $data = [
         'events' => $events,
         'approvedMeeting' => $approvedMeeting,
@@ -99,6 +105,10 @@
     <?php if (session()->get('logged_in')): ?>
         <form id="meetingAction" method="post" hidden>
             <?= csrf_field() ?>
+            <input type="hidden" name="action_token" value="<?= esc($actionToken, 'attr') ?>">
+            <?php if (isset($calendarDate)): ?>
+                <input type="hidden" name="calendar_day" value="<?= esc($calendarDate, 'attr') ?>">
+            <?php endif; ?>
             <input type="hidden" name="booking_version">
             <input type="hidden" name="status">
             <?php if ($isAdmin): ?>

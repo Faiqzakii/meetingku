@@ -53,11 +53,39 @@ final class MenaraClient
         if ($status !== 200) {
             throw new RuntimeException('Permintaan Menara gagal.');
         }
-        $response = json_decode($body, true, 32);
-        if (!is_array($response) || array_is_list($response)) {
+        // Associative decoding makes {} and numeric-key objects indistinguishable from lists.
+        $response = self::record(json_decode($body, false, 32));
+        if (!is_array($response['data'] ?? null) || count($response['data']) > MenaraPages::LIMIT) {
             throw new RuntimeException('Respons Menara tidak valid.');
         }
+        $changes = $endpoint === 'changes';
+        foreach ($response['data'] as &$row) {
+            if ($changes) {
+                $row = self::record($row);
+                $row['pegawai'] = self::employee($row['pegawai'] ?? null);
+            } else {
+                $row = self::employee($row);
+            }
+        }
+        unset($row);
         return $response;
+    }
+
+    private static function record(mixed $value): array
+    {
+        if (!$value instanceof \stdClass) {
+            throw new RuntimeException('Respons Menara tidak valid.');
+        }
+        return (array) $value;
+    }
+
+    private static function employee(mixed $value): array
+    {
+        $employee = self::record($value);
+        if (isset($employee['unitKerja'])) {
+            $employee['unitKerja'] = self::record($employee['unitKerja']);
+        }
+        return $employee;
     }
 
     private static function request(string $url, #[\SensitiveParameter] array $options): int
