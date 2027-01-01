@@ -288,6 +288,156 @@ final class MeetingLifecycleTest extends CIUnitTestCase
             $this->db->table('zoom_operations')->select('action, meeting_id, zoom_id')->get()->getResultArray());
     }
 
+    public function testFailedEditRetriesOnlyTheSubmittedBookingAndKeepsClearedFacilities(): void
+    {
+        $start = new DateTimeImmutable('+5 days noon');
+        $id = $this->booking($start);
+        $other = $this->booking($start);
+        $this->db->table('meeting')->where('id', $id)->update(['fasilitas' => '["Snack","Lainnya: Layar"]']);
+        $before = $this->bookings->find($id);
+        $token = $this->formToken($this->page('edit', $id));
+        $this->page('edit', $other);
+        session()->set('_ci_previous_url', site_url('meeting/edit/' . $other));
+        $post = [
+            'form_token' => $token, 'jumlah_peserta' => '0', 'durasi' => '120',
+            'pegawai_id' => '999', 'csrf_test_name' => 'not-a-draft',
+        ] + $this->editPayload($before, $start->modify('+1 hour'), 'DrafPertama');
+
+        $this->assertSame(site_url('meeting/edit/' . $id), $this->submit('update', $id, $post));
+        $this->assertNull(session()->getFlashdata('_ci_old_input'));
+        $this->assertStringNotContainsString('not-a-draft', serialize(session()->getTempdata()));
+        foreach ([$this->page('edit', $other), $this->page('upcoming')] as $unrelated) {
+            $this->assertStringNotContainsString('DrafPertama', $unrelated);
+            $this->assertStringNotContainsString('Jumlah peserta harus lebih dari 0', $unrelated);
+            $this->assertStringNotContainsString('"retryCreate":true', $unrelated);
+        }
+        $retry = $this->page('edit', $id);
+        $this->assertStringContainsString('DrafPertama', $retry);
+        $this->assertStringContainsString('Jumlah peserta harus', $retry);
+        $this->assertStringContainsString('value="120" selected', $retry);
+        $this->assertStringNotContainsString('value="Snack" checked', $retry);
+        $this->assertStringNotContainsString('Layar', $retry);
+        $this->assertNotSame($token, $this->formToken($retry));
+        $this->assertStringNotContainsString('DrafPertama', $this->page('edit', $id));
+        $this->submit('update', $id, ['jumlah_peserta' => '6'] + $post);
+        $this->assertSame($before, $this->bookings->find($id));
+        $this->assertStringNotContainsString('DrafPertama', $this->page('edit', $id));
+    }
+
+    public function testFailedEditCannotCarryAStaleDraftOverAConcurrentChange(): void
+    {
+        $start = new DateTimeImmutable('+5 days noon');
+        $id = $this->booking($start);
+        $post = ['ruangan_id' => ''] + $this->editPayload($this->bookings->find($id), $start, 'DrafLama');
+        session()->set('_ci_previous_url', site_url('upcoming'));
+        $this->assertSame(site_url('meeting/edit/' . $id), $this->action('update', $id, $post));
+        $this->db->table('meeting')->where('id', $id)->update(['nama_keg' => 'RevisiBaru']);
+        $html = $this->page('edit', $id);
+        $this->assertStringContainsString('RevisiBaru', $html);
+        $this->assertStringContainsString('Meeting sudah berubah', $html);
+        $this->assertStringNotContainsString('DrafLama', $html);
+        $this->assertStringNotContainsString('Pilih ruangan yang aktif.', $html);
+    }
+
+    public static function createPages(): iterable
+    {
+        yield 'calendar' => ['calendar', 'meeting/calendar', ['date' => '2030-01-15', 'view' => 'timeGridDay', 'room' => '1']];
+        yield 'upcoming' => ['upcoming', 'upcoming', ['room' => '1', 'page_upcoming' => '2']];
+    }
+
+    #[DataProvider('createPages')]
+    public function testFailedCreateReturnsOnlyToItsOwnFilteredPage(string $method, string $path, array $query): void
+    {
+        $start = new DateTimeImmutable('+5 days noon');
+        $id = $this->booking($start);
+        $token = $this->formToken($this->page($method, query: $query + ['next' => '//invalid.example'], path: $path));
+        $this->page('edit', $id);
+        session()->set('_ci_previous_url', site_url('meeting/edit/' . $id));
+        $post = [
+            'form_token' => $token, 'nama_keg' => 'DrafBaru', 'ruangan_id' => '2', 'jumlah_peserta' => '7',
+            'tanggal_mulai' => $start->format('Y-m-d'), 'jam_mulai' => '09:15', 'durasi' => '180',
+            'fasilitas' => ['Snack', 'Lainnya'], 'fasilitas_lainnya' => 'Proyektor', 'return_to' => '//invalid.example',
+        ];
+        $target = $this->submit('create', 0, $post);
+        $this->assertSame(site_url($path), explode('?', $target)[0]);
+        parse_str((string) parse_url($target, PHP_URL_QUERY), $filters);
+        $this->assertEquals($query, $filters);
+        $this->assertStringNotContainsString('DrafBaru', $this->page('edit', $id));
+        $this->assertStringNotContainsString('DrafBaru', $this->page($method, path: $path));
+        $retry = $this->page($method, query: $filters, path: $path);
+        $this->assertStringContainsString('"retryCreate":true', $retry);
+        $this->assertStringContainsString('DrafBaru', $retry);
+        $this->assertStringContainsString('value="09:15" selected', $retry);
+        $this->assertStringContainsString('value="Snack" checked', $retry);
+        $this->assertStringContainsString('Proyektor', $retry);
+        $this->assertNotSame($token, $this->formToken($retry));
+        $this->assertStringNotContainsString('DrafBaru', $this->page($method, query: $filters, path: $path));
+    }
+
+    public function testUnrelatedValidationAndOtherUsersCannotRestoreBookingInput(): void
+    {
+        $id = $this->booking(new DateTimeImmutable('+5 days noon'));
+        session()->setFlashdata('_ci_old_input', ['post' => ['form_token' => 'x', 'nama_keg' => 'FormLain']]);
+        session()->setFlashdata('error', 'Periksa data');
+        session()->setFlashdata('errors', ['nama_keg' => 'ValidasiLain']);
+        foreach ([$this->page('calendar'), $this->page('edit', $id)] as $html) {
+            $this->assertStringNotContainsString('FormLain', $html);
+            $this->assertStringNotContainsString('ValidasiLain', $html);
+            $this->assertStringNotContainsString('"retryCreate":true', $html);
+        }
+        $post = ['form_token' => $this->formToken($this->page('upcoming')), 'nama_keg' => 'MilikPertama'];
+        $this->submit('create', 0, $post);
+        $token = $this->formToken($this->page('calendar'));
+        session()->set('pegawai_id', 2);
+        $this->assertStringNotContainsString('MilikPertama', $this->page('upcoming'));
+        $this->submit('create', 0, ['form_token' => $token] + $post);
+        $this->assertStringNotContainsString('MilikPertama', $this->page('calendar'));
+    }
+
+    public static function malformedFacilities(): iterable
+    {
+        yield 'nested' => [['fasilitas' => ['Snack', ['Rusak']]]];
+        yield 'associative' => [['fasilitas' => ['key' => 'Rusak']]];
+        yield 'scalar' => [['fasilitas' => 'Rusak']];
+        yield 'other' => [['fasilitas' => ['Lainnya'], 'fasilitas_lainnya' => ['Rusak']]];
+    }
+
+    #[DataProvider('malformedFacilities')]
+    public function testMalformedFacilitiesCannotWriteBookingsOrQueueMessages(array $facilities): void
+    {
+        $start = new DateTimeImmutable('+5 days noon');
+        $id = $this->booking($start);
+        $before = $this->bookings->find($id);
+        $post = $facilities + $this->editPayload($before, $start, 'DrafFasilitas');
+        $this->action('create', 0, ['form_token' => 'create-token', 'tanggal_mulai' => $start->format('Y-m-d'), 'jam_mulai' => '12:00'] + $post);
+        $this->action('update', $id, $post);
+        $this->assertSame([$before], $this->bookings->findAll());
+        $this->assertSame([], $this->queue->findAll());
+        foreach ([$this->page('calendar'), $this->page('edit', $id)] as $html) {
+            $this->assertStringContainsString('DrafFasilitas', $html);
+            $this->assertStringContainsString('Fasilitas tidak valid', $html);
+            $this->assertStringNotContainsString('Rusak', $html);
+        }
+    }
+
+    public function testMixedLegacyFacilitiesRenderSafelyAndCustomFacilityIsStoredOnlyOnce(): void
+    {
+        $start = new DateTimeImmutable('+5 days noon');
+        $id = $this->booking($start);
+        $this->db->table('meeting')->where('id', $id)->update(['fasilitas' => '["Snack",["Rusak"],5,null,"Lainnya: Layar"]']);
+        $upcoming = $this->page('upcoming');
+        $this->assertStringContainsString('"fasilitas":"Snack, Lainnya: Layar"', $upcoming);
+        $this->assertStringNotContainsString('Rusak', $upcoming);
+        $edit = $this->page('edit', $id);
+        $this->assertStringContainsString('value="Snack" checked', $edit);
+        $this->assertStringContainsString('value="Layar"', $edit);
+        $this->assertStringNotContainsString('Rusak', $edit);
+        $this->action('update', $id, [
+            'fasilitas' => ['Snack', 'Lainnya'], 'fasilitas_lainnya' => ' Lainnya: Lainnya: Proyektor ',
+        ] + $this->editPayload($this->bookings->find($id), $start, 'Agenda baru'));
+        $this->assertSame(['Snack', 'Lainnya: Proyektor'], json_decode($this->bookings->find($id)['fasilitas'], true));
+    }
+
     public function testEditMovesThePendingHMinusTwoNoticeAndRejectsAStaleSecondEdit(): void
     {
         $start = new DateTimeImmutable('+7 days noon');
@@ -651,14 +801,42 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         ];
     }
 
-    private function action(string $method, int $id, array $payload, ?ZoomLibrary $zoom = null): void
+    private function page(string $method, int $id = 0, array $query = [], ?string $path = null): string
     {
-        session()->set('meeting_form_tokens', ['edit-token' => 'edit:' . $id, 'create-token' => 'create']);
+        service('renderer')->resetData();
+        $request = service('incomingrequest');
+        $request->getUri()->setPath($path ?? ($method === 'edit' ? 'meeting/edit/' . $id : 'meeting/' . $method));
+        $request->setGlobal('get', $query);
+        $request->setGlobal('post', []);
+        $controller = new MeetingController();
+        $controller->initController($request, service('response'), service('logger'));
+        return $controller->{$method}($id);
+    }
+
+    private function formToken(string $html): string
+    {
+        $this->assertSame(1, preg_match('/name="form_token" value="([^"]+)"/', $html, $matches));
+        return $matches[1];
+    }
+
+    private function action(string $method, int $id, array $payload, ?ZoomLibrary $zoom = null): string
+    {
+        $actor = (int) session('pegawai_id');
+        session()->set('meeting_form_tokens', [
+            'edit-token' => ['actor' => $actor, 'action' => 'edit:' . $id, 'target' => 'meeting/edit/' . $id, 'version' => $payload['booking_version'] ?? null],
+            'create-token' => ['actor' => $actor, 'action' => 'create', 'target' => 'meeting/calendar', 'version' => null],
+        ]);
+        return $this->submit($method, $id, $payload, $zoom);
+    }
+
+    private function submit(string $method, int $id, array $payload, ?ZoomLibrary $zoom = null): string
+    {
         $controller = new MeetingController(null, $zoom);
         $request = service('incomingrequest');
         $request->setGlobal('post', $payload);
         $controller->initController($request, service('response'), service('logger'));
         $response = $controller->{$method}($id);
         $this->assertSame(302, $response->getStatusCode());
+        return $response->getHeaderLine('Location');
     }
 }

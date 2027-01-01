@@ -36,10 +36,10 @@
         <?= csrf_field() ?>
         <input type="hidden" name="form_token" value="<?= esc($formToken, 'attr') ?>">
         <input type="hidden" name="booking_version" value="<?= esc(\App\Models\MeetingModel::formVersion($meeting), 'attr') ?>">
-        <?php if ($error = session()->getFlashdata('error')): ?>
+        <?php if ($error = $bookingRetry['error'] ?? session()->getFlashdata('error')): ?>
             <div role="alert" class="booking-error">
                 <?= esc($error) ?>
-                <?php foreach (session()->getFlashdata('errors') ?? [] as $message): ?>
+                <?php foreach ($bookingRetry['errors'] ?? [] as $message): ?>
                     <div><?= esc($message) ?></div>
                 <?php endforeach; ?>
             </div>

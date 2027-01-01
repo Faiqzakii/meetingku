@@ -15,7 +15,8 @@
         'Microphone' => 'Mikrofon', 'Dokumentasi' => 'Dokumentasi', 'Zoom (Hybrid)' => 'Zoom (hybrid)',
         'Snack' => 'Kudapan', 'Makanan Berat' => 'Makan berat', 'Air Minum' => 'Air minum', 'Lainnya' => 'Lainnya',
     ];
-    $selectedFacilities = (array) old('fasilitas', json_decode($meeting['fasilitas'] ?? '[]', true), false);
+    $input = $bookingRetry['input'] ?? [];
+    $selectedFacilities = $input['fasilitas'] ?? \App\Libraries\MeetingNotice::facilities($meeting['fasilitas'] ?? null);
     $other = '';
     foreach ($selectedFacilities as $item) {
         if (is_string($item) && !isset($facilities[$item])) {
@@ -24,10 +25,7 @@
             break;
         }
     }
-    $value = static function (string $key, $default = ''): string {
-        $input = old($key, $default, false);
-        return is_scalar($input) ? (string) $input : '';
-    };
+    $value = static fn (string $key, $default = ''): string => (string) ($input[$key] ?? $default);
     $selectedRoom = $value('ruangan_id', $meeting['ruangan_id'] ?? $roomId ?? '');
 ?>
 <div class="booking-fields">

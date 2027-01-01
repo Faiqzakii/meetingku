@@ -12,6 +12,7 @@ use App\Libraries\ZoomLibrary;
 use App\Libraries\AccountAccess;
 use CodeIgniter\Controller;
 use CodeIgniter\Database\BaseBuilder;
+use CodeIgniter\HTTP\RedirectResponse;
 use DateTimeImmutable;
 use RuntimeException;
 
@@ -86,26 +87,112 @@ class MeetingController extends Controller
         return json_encode($history, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
     }
 
-    private function issueFormToken(string $action): string
+    private const STALE_FORM = 'Meeting sudah berubah atau form telah dikirim. Periksa data terbaru.';
+
+    private function createForm(string $page, array $filters): array
     {
-        $token = bin2hex(random_bytes(16));
-        $tokens = session()->get('meeting_form_tokens') ?? [];
-        $tokens[$token] = $action;
-        session()->set('meeting_form_tokens', array_slice($tokens, -20, null, true));
-        return $token;
+        if (!session('logged_in')) {
+            return ['formToken' => null, 'bookingRetry' => null];
+        }
+
+        $path = trim($this->request->getUri()->getRoutePath(), '/');
+        $target = $page === 'calendar'
+            ? ($path === '' ? '/' : 'meeting/calendar')
+            : ($path === 'upcoming' ? 'upcoming' : 'meeting/upcoming');
+        $query = http_build_query($filters);
+        return $this->bookingForm('create', $target . ($query === '' ? '' : '?' . $query));
     }
 
-    private function consumeFormToken(string $action): bool
+    private function bookingForm(string $action, string $target, ?string $version = null): array
+    {
+        $actor = (int) session('pegawai_id');
+        $token = bin2hex(random_bytes(16));
+        $tokens = session()->get('meeting_form_tokens') ?? [];
+        $tokens[$token] = compact('actor', 'action', 'target', 'version');
+        session()->set('meeting_form_tokens', array_slice($tokens, -20, null, true));
+
+        $retry = $this->takeRetry($target);
+        if ($retry !== null && $retry['version'] !== $version) {
+            $retry = ['error' => self::STALE_FORM];
+        }
+        return ['formToken' => $token, 'bookingRetry' => $retry];
+    }
+
+    private function consumeFormToken(string $action): ?array
     {
         $token = $this->request->getPost('form_token');
         $tokens = session()->get('meeting_form_tokens') ?? [];
-        if (!is_string($token) || ($tokens[$token] ?? null) !== $action) {
-            return false;
+        $form = is_string($token) ? ($tokens[$token] ?? null) : null;
+        if (($form['action'] ?? null) !== $action || $form['actor'] !== (int) session('pegawai_id')) {
+            return null;
         }
 
         unset($tokens[$token]);
         session()->set('meeting_form_tokens', $tokens);
-        return true;
+        return $form;
+    }
+
+    // An unrelated tab can use the next request, so consume only the matching redirect.
+    private function takeRetry(string $target): ?array
+    {
+        $retries = session()->getTempdata('meeting_form_retries');
+        if (!isset($retries[$target])) {
+            return null;
+        }
+        $retry = $retries[$target];
+        unset($retries[$target]);
+        session()->set('meeting_form_retries', $retries);
+        return $retry['actor'] === (int) session('pegawai_id') ? $retry : null;
+    }
+
+    private function retryForm(array $form, string $error, array $errors = []): RedirectResponse
+    {
+        $time = $form['action'] === 'create' ? ['tanggal_mulai', 'jam_mulai'] : ['waktu_mulai'];
+        $fields = ['nama_keg', 'ruangan_id', 'jumlah_peserta', 'durasi', 'fasilitas_lainnya', ...$time];
+        $input = [];
+        foreach ($this->request->getPost($fields) as $key => $value) {
+            $input[$key] = is_string($value) && mb_check_encoding($value, 'UTF-8') ? mb_substr($value, 0, 200) : '';
+        }
+        $facilities = $this->request->getPost('fasilitas') ?? [];
+        $input['fasilitas'] = [];
+        if (is_array($facilities) && array_is_list($facilities)) {
+            foreach (array_slice($facilities, 0, 7) as $item) {
+                if (is_string($item) && strlen($item) <= 200 && mb_check_encoding($item, 'UTF-8')) {
+                    $input['fasilitas'][] = $item;
+                }
+            }
+        }
+
+        $retries = session()->getTempdata('meeting_form_retries') ?? [];
+        $retries[$form['target']] = $form + compact('input', 'error', 'errors');
+        session()->setTempdata('meeting_form_retries', array_slice($retries, -20, null, true), 300);
+        return redirect()->to($form['target']);
+    }
+
+    private function submittedBooking(bool $creating): array|string
+    {
+        $room = filter_var($this->request->getPost('ruangan_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($room === false) {
+            return 'Pilih ruangan yang aktif.';
+        }
+        $facilities = $this->resolveFasilitas();
+        if ($facilities === false) {
+            return 'Fasilitas tidak valid. Periksa pilihan dan isian fasilitas lainnya.';
+        }
+        $name = $this->request->getPost('nama_keg');
+        $participants = $this->request->getPost('jumlah_peserta');
+        if (!is_string($name) || !mb_check_encoding($name, 'UTF-8') || ($participants !== null && !is_string($participants))) {
+            return 'Periksa nama kegiatan dan jumlah peserta.';
+        }
+        [$start, $end] = $this->resolveTimeRange($creating);
+        return [
+            'nama_keg' => $name,
+            'jumlah_peserta' => $participants ?: null,
+            'fasilitas' => $facilities,
+            'waktu_mulai' => $start,
+            'waktu_selesai' => $end,
+            'ruangan_id' => $room,
+        ];
     }
 
     private function matchesBookingVersion(array $meeting): bool
@@ -178,21 +265,29 @@ class MeetingController extends Controller
         return trim(preg_replace('/^(?:\s*Lainnya\s*:\s*)+/i', '', $value ?? '') ?? '');
     }
 
-    protected function resolveFasilitas(): ?string
+    protected function resolveFasilitas(): string|false|null
     {
-        $fasilitas = $this->request->getPost('fasilitas');
-        $fasilitasLainnya = $this->normalizeFasilitasLainnya($this->request->getPost('fasilitas_lainnya'));
-
-        if ($fasilitas && is_array($fasilitas)) {
-            if (($key = array_search('Lainnya', $fasilitas)) !== false) {
-                if ($fasilitasLainnya !== '') {
-                    $fasilitas[$key] = 'Lainnya: ' . $fasilitasLainnya;
-                }
-
+        $fasilitas = $this->request->getPost('fasilitas') ?? [];
+        $other = $this->request->getPost('fasilitas_lainnya') ?? '';
+        if (!is_array($fasilitas) || !array_is_list($fasilitas)
+            || !is_string($other) || !mb_check_encoding($other, 'UTF-8') || mb_strlen($other, 'UTF-8') > 200) {
+            return false;
+        }
+        foreach ($fasilitas as $item) {
+            if (!is_string($item)) {
+                return false;
             }
         }
 
-        return $fasilitas ? json_encode($fasilitas) : null;
+        $key = array_search('Lainnya', $fasilitas, true);
+        if ($key !== false) {
+            $other = $this->normalizeFasilitasLainnya($other);
+            if ($other !== '') {
+                $fasilitas[$key] = 'Lainnya: ' . $other;
+            }
+        }
+
+        return $fasilitas === [] ? null : json_encode($fasilitas);
     }
 
     private function queueNewMeeting(array $meeting, array $room): void
@@ -419,13 +514,10 @@ class MeetingController extends Controller
         return ($row['nama_ruangan'] ?? '-') . ' - ' . ($row['tipe'] ?? '-');
     }
 
-    protected function normalizeFasilitasForDisplay($value): string
+    protected function normalizeFasilitasForDisplay(?string $value): string
     {
-        if (empty($value)) {
-            return '-';
-        }
-        $decoded = json_decode((string) $value, true);
-        if (!is_array($decoded) || $decoded === []) {
+        $decoded = MeetingNotice::facilities($value);
+        if ($decoded === []) {
             return '-';
         }
         sort($decoded, SORT_STRING);
@@ -578,8 +670,11 @@ class MeetingController extends Controller
             'roomId' => $roomId,
             'ruangan' => $this->ruanganModel->getActiveRooms(),
             'isAdmin' => $admin,
-            'formToken' => $loggedIn ? $this->issueFormToken('create') : null,
-        ]);
+        ] + $this->createForm('calendar', [
+            'date' => $this->request->getGet('date') !== null ? $date->format('Y-m-d') : null,
+            'view' => $this->request->getGet('view') !== null ? $view : null,
+            'room' => $roomId,
+        ]));
     }
 
     private function approvedMeeting(): ?array
@@ -602,7 +697,6 @@ class MeetingController extends Controller
     private function calendarEvent(array $meeting, ?int $viewerId, bool $admin): array
     {
         $canManage = $admin || ($viewerId !== null && $viewerId > 0 && $viewerId === (int) $meeting['pegawai_id']);
-        $facilities = json_decode($meeting['fasilitas'] ?? '[]', true);
         $showDetails = $canManage || array_key_exists('nama_pegawai', $meeting);
         $props = [
             'ruangan' => $meeting['nama_ruangan'],
@@ -610,7 +704,7 @@ class MeetingController extends Controller
             'status' => $meeting['status'],
             'pegawai' => $meeting['nama_pegawai'] ?? null,
             'jumlah_peserta' => $showDetails ? $meeting['jumlah_peserta'] : null,
-            'fasilitas' => $showDetails && is_array($facilities) ? implode(', ', $facilities) : '',
+            'fasilitas' => $showDetails ? implode(', ', MeetingNotice::facilities($meeting['fasilitas'] ?? null)) : '',
             'canManage' => $canManage,
         ];
         if ($canManage) {
@@ -656,7 +750,11 @@ class MeetingController extends Controller
         $data['roomId'] = $roomId;
         $data['isAdmin'] = $loggedIn && $this->isAdmin();
         $data['pageTitle'] = 'Meeting terjadwal';
-        $data['formToken'] = $loggedIn ? $this->issueFormToken('create') : null;
+        $filters = ['room' => $roomId];
+        foreach (['page_today', 'page_upcoming'] as $key) {
+            $filters[$key] = filter_var($this->request->getGet($key), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null;
+        }
+        $data += $this->createForm('upcoming', $filters);
         $data['approvedMeeting'] = $this->approvedMeeting();
         $viewerId = $loggedIn ? (int) session()->get('pegawai_id') : null;
         $data['events'] = [];
@@ -781,26 +879,19 @@ class MeetingController extends Controller
         if (!session()->get('logged_in')) {
             return redirect()->to('auth/login');
         }
-        if (!$this->consumeFormToken('create')) {
-            return redirect()->back()->with('error', 'Form tidak valid atau sudah dikirim. Buka kembali kalender.');
+        $form = $this->consumeFormToken('create');
+        if ($form === null) {
+            $this->takeRetry('meeting/calendar');
+            return redirect()->to('meeting/calendar')->with('error', 'Form tidak valid atau sudah dikirim. Buka kembali kalender.');
         }
 
-        [$waktuMulai, $waktuSelesai] = $this->resolveTimeRange(true);
-
-        $ruanganId = filter_var($this->request->getPost('ruangan_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        if ($ruanganId === false) {
-            return redirect()->back()->with('error', 'Pilih ruangan yang aktif.')->withInput();
+        $this->takeRetry($form['target']);
+        $data = $this->submittedBooking(true);
+        if (is_string($data)) {
+            return $this->retryForm($form, $data);
         }
-
-        $fasilitasJson = $this->resolveFasilitas();
-
-        $data = [
-            'nama_keg' => $this->request->getPost('nama_keg'),
-            'jumlah_peserta' => $this->request->getPost('jumlah_peserta') ?: null,
-            'fasilitas' => $fasilitasJson,
-            'waktu_mulai' => $waktuMulai,
-            'waktu_selesai' => $waktuSelesai,
-            'ruangan_id' => $ruanganId,
+        $ruanganId = $data['ruangan_id'];
+        $data += [
             'pegawai_id' => (int) session()->get('pegawai_id'),
             'created_by' => (int) session()->get('pegawai_id'),
             'status' => 'pending'
@@ -825,15 +916,14 @@ class MeetingController extends Controller
                 return true;
             });
             if (!$result) {
-                return redirect()->back()->with('error', 'Meeting gagal dibuat. Periksa data dan pastikan ruangan masih aktif.')
-                    ->with('errors', $this->meetingModel->errors())->withInput();
+                return $this->retryForm($form, 'Meeting gagal dibuat. Periksa data dan pastikan ruangan masih aktif.', $this->meetingModel->errors());
             }
 
-            return redirect()->back()->with('success', $data['nama_keg'] . ' menunggu persetujuan admin.')
+            return redirect()->to($form['target'])->with('success', $data['nama_keg'] . ' menunggu persetujuan admin.')
                 ->with('meeting_result', 'Meeting tersimpan');
         } catch (\Throwable $e) {
             log_message('error', 'Meeting creation failed: ' . $e->getMessage());
-            return redirect()->back()->with('error', 'Gagal membuat meeting.')->withInput();
+            return $this->retryForm($form, 'Gagal membuat meeting.');
         }
     }
 
@@ -864,7 +954,7 @@ class MeetingController extends Controller
         $data['canHandover'] = $this->isAdmin() && in_array($meeting['status'], ['pending', 'approved'], true)
             && strtotime($meeting['waktu_selesai']) > time() && !$this->ownerMayUseApp((int) ($meeting['pegawai_id'] ?? 0));
         $data['handoverEmployees'] = $data['canHandover'] ? $this->assignableEmployees() : [];
-        $data['formToken'] = $this->issueFormToken('edit:' . $meeting['id']);
+        $data += $this->bookingForm('edit:' . $meeting['id'], 'meeting/edit/' . $meeting['id'], MeetingModel::formVersion($meeting));
         $data['pageTitle'] = 'Edit meeting';
         return view('meeting/edit', $data);
     }
@@ -886,26 +976,19 @@ class MeetingController extends Controller
             return redirect()->back()->with('error', 'Anda tidak memiliki akses untuk mengupdate meeting ini');
         }
 
-        if (!$this->matchesBookingVersion($meeting) || !$this->consumeFormToken('edit:' . $meeting['id'])) {
-            return redirect()->to('meeting/edit/' . $meeting['id'])->with('error', 'Meeting sudah berubah atau form telah dikirim. Periksa data terbaru.');
+        $target = 'meeting/edit/' . $meeting['id'];
+        $this->takeRetry($target);
+        $form = $this->consumeFormToken('edit:' . $meeting['id']);
+        if ($form === null || !$this->matchesBookingVersion($meeting) || $form['version'] !== $this->request->getPost('booking_version')) {
+            return redirect()->to($target)->with('error', self::STALE_FORM);
         }
 
-        [$waktuMulai, $waktuSelesai] = $this->resolveTimeRange();
-
-        $ruanganId = filter_var($this->request->getPost('ruangan_id'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        if ($ruanganId === false) {
-            return redirect()->back()->with('error', 'Pilih ruangan yang aktif.')->withInput();
+        $data = $this->submittedBooking(false);
+        if (is_string($data)) {
+            return $this->retryForm($form, $data);
         }
-
-        $fasilitasJson = $this->resolveFasilitas();
-
-        $data = [
-            'nama_keg' => $this->request->getPost('nama_keg'),
-            'jumlah_peserta' => $this->request->getPost('jumlah_peserta') ?: null,
-            'fasilitas' => $fasilitasJson,
-            'waktu_mulai' => $waktuMulai,
-            'waktu_selesai' => $waktuSelesai,
-            'ruangan_id' => $ruanganId,
+        $ruanganId = $data['ruangan_id'];
+        $data += [
             'last_edited_by' => (int) session()->get('pegawai_id'),
             'last_edited_at' => date('Y-m-d H:i:s'),
         ];
@@ -970,14 +1053,13 @@ class MeetingController extends Controller
                 return 'Meeting berhasil diupdate';
             });
             if ($result === false) {
-                return redirect()->back()->with('error', 'Meeting gagal diubah. Periksa data, status ruangan, dan bentrok jadwal.')
-                    ->with('errors', $this->meetingModel->errors())->withInput();
+                return $this->retryForm($form, 'Meeting gagal diubah. Periksa data, status ruangan, dan bentrok jadwal.', $this->meetingModel->errors());
             }
 
             return redirect()->to('/upcoming')->with('success', $result);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             log_message('error', 'Meeting update failed: ' . $e->getMessage());
-            return redirect()->back()->with('error', 'Gagal mengupdate meeting. Muat ulang halaman dan coba lagi.')->withInput();
+            return $this->retryForm($form, 'Gagal mengupdate meeting. Muat ulang halaman dan coba lagi.');
         }
     }
 

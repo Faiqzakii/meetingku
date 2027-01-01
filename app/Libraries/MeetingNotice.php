@@ -116,9 +116,9 @@ final class MeetingNotice
         return date('Y-m-d H:i:s', max($now, $hMinusTwo));
     }
 
-    private static function facilities(?string $value): array
+    public static function facilities(?string $value): array
     {
-        $facilities = json_decode($value ?? '[]', true);
+        $facilities = json_decode($value ?? '[]');
 
         return is_array($facilities) ? array_values(array_filter($facilities, 'is_string')) : [];
     }

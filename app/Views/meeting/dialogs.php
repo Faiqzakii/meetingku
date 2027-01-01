@@ -1,7 +1,7 @@
 <?php
     $canCreate = isset($formToken);
     $error = session()->getFlashdata('error');
-    $retryCreate = $canCreate && $error && old('form_token') !== null;
+    $retryCreate = $canCreate && isset($bookingRetry['input']);
     $success = session()->getFlashdata('success');
     $resultTitle = session()->getFlashdata('meeting_result');
     $data = [
@@ -42,8 +42,8 @@
             <input type="hidden" name="form_token" value="<?= esc($formToken, 'attr') ?>">
             <?php if ($retryCreate): ?>
                 <div role="alert" class="booking-error">
-                    <?= esc($error) ?>
-                    <?php foreach (session()->getFlashdata('errors') ?? [] as $message): ?>
+                    <?= esc($bookingRetry['error']) ?>
+                    <?php foreach ($bookingRetry['errors'] as $message): ?>
                         <div><?= esc($message) ?></div>
                     <?php endforeach; ?>
                 </div>

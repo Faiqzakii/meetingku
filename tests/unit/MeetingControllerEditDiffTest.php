@@ -1,6 +1,7 @@
 <?php
 
 use App\Controllers\MeetingController;
+use App\Libraries\MeetingNotice;
 use CodeIgniter\Test\CIUnitTestCase;
 
 /**
@@ -91,6 +92,30 @@ final class MeetingControllerEditDiffTest extends CIUnitTestCase
         );
 
         $this->assertSame([], $diff, 'reorder alone is not a meaningful change');
+    }
+
+    public function testNonListFacilitiesAreNotDisplayed(): void
+    {
+        foreach (['{', '"Snack"', '{"0":"Snack"}', '[false, 1, null, ["Snack"]]'] as $value) {
+            self::assertSame([], MeetingNotice::facilities($value));
+            self::assertSame([], $this->invoke(['fasilitas' => $value], ['fasilitas' => null]));
+        }
+    }
+
+    public function testMixedFacilitiesPreserveMessageOrderButNotRevisionOrder(): void
+    {
+        $meeting = [
+            'nama_keg' => 'Rapat',
+            'waktu_mulai' => '2026-07-15 10:00:00',
+            'waktu_selesai' => '2026-07-15 11:00:00',
+            'status' => 'approved',
+            'fasilitas' => '["Snack", ["Nested"], {"key":"Hidden"}, true, 2, null, "Mic"]',
+        ];
+        $clean = array_replace($meeting, ['fasilitas' => '["Mic", "Snack"]']);
+
+        self::assertSame([], $this->invoke($meeting, $clean));
+        self::assertSame(MeetingNotice::revision($clean), MeetingNotice::revision($meeting));
+        self::assertStringContainsString("*Fasilitas*: Snack, Mic\n", MeetingNotice::newMessage($meeting, [], null));
     }
 
     public function testFasilitasContentChangeIsDetected(): void

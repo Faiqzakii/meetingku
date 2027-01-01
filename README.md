@@ -70,6 +70,12 @@ MeetingKu adalah aplikasi manajemen rapat berbasis CodeIgniter 4 untuk menjadwal
 
    Buka `http://localhost:8080`.
 
+### Membuat dan mengedit rapat
+
+Jika penyimpanan gagal, perbaiki isian pada formulir yang sama. Saat beberapa tab terbuka, isian edit tidak berpindah ke rapat lain atau ke **Buat meeting**. Jika rapat sudah berubah, periksa data terbaru sebelum mengedit lagi.
+
+Jika pilihan fasilitas tidak valid, pilih kembali fasilitas dan isi **Lainnya** dengan teks. Rapat tidak disimpan dan notifikasi WhatsApp tidak dikirim sampai isian valid. Pada rapat lama, daftar hanya menampilkan fasilitas yang berupa teks.
+
 ### Agenda Ruangan
 
 Di Kalender, memilih ruangan langsung memperbarui filter. Untuk mendapatkan tautan agenda, buka **Ruangan → Agenda** saat login. Tautan `/ruangan/{id}/meetings` bisa dibagikan dan dibuka tanpa login; jika tidak menyertakan `?date=YYYY-MM-DD`, agenda menampilkan tanggal hari ini.
