@@ -129,7 +129,7 @@ docker compose --profile menara run --rm --no-deps meetingku-menara php spark me
 docker compose --profile menara up -d --build meetingku-menara
 ```
 
-Hanya NIP **18 digit yang persis sama dan unik di kedua sisi** yang bisa ditautkan. Akun harus aktif, belum tertaut, bukan admin darurat, dan pegawai Menara harus memenuhi syarat. Tautan lama tidak ditimpa. Untuk pengecualian, verifikasi identitas sebelum menautkan secara manual di Pengaturan SSO. Jangan menebak dari nama atau email. Saat login, hanya `menara_id` yang dicocokkan, peka huruf besar/kecil. `sub` dapat berubah.
+Penautan manual dan `--apply` memerlukan admin darurat aktif tanpa tautan. Hanya akun aktif selain admin darurat dan pegawai Menara `AKTIF` atau `CUTI` yang belum tertaut dan tidak terhapus yang bisa dipasangkan. NIP harus **persis sama, terdiri dari 18 digit (0–9), dan unik di kedua sistem**. Di **Pengaturan SSO → Tautan dan akses pegawai**, periksa calon tautan lalu pilih **Hubungkan akun**. Jika data tidak cocok, perbaiki di sumbernya. Jangan menebak dari nama atau email. Saat login, hanya `menara_id` yang dicocokkan, peka huruf besar/kecil. `sub` dapat berubah.
 
 ### Membuat akun sebelum login pertama
 
@@ -143,13 +143,18 @@ Hanya NIP **18 digit yang persis sama dan unik di kedua sisi** yang bisa ditautk
 Di Coolify, aktifkan profil Compose `menara` (`COMPOSE_PROFILES=menara` pada proses Compose) untuk deployment berikutnya. Jalankan satu `meetingku-menara` selain empat service utama. Tanpa Compose, jalankan `php spark menara:scheduler` dengan pengawas proses terpisah. Jangan mengganti scheduler WhatsApp. Verifikasi service berjalan dan waktu sinkronisasi terus maju. `/healthz` tidak memeriksa Accounts atau Menara.
 
 - Tanpa cursor, `menara:sync` memuat snapshot penuh. Scheduler mengambil perubahan setiap 10 menit dan memuat snapshot harian mulai pukul 02:35 WITA, termasuk jika proses baru hidup setelah jadwal. Perubahan status di sumber baru berlaku di MeetingKu setelah tersalin. Kegagalan sinkronisasi bisa memperpanjang jeda. Bila mendesak, nonaktifkan akun di MeetingKu segera.
-- Halaman perubahan yang selesai tersimpan bersama cursor. Saat snapshot harian, penjadwal juga membaca seluruh perubahan sejak cursor sebelumnya untuk mengenali pegawai yang sempat keluar lalu kembali. Data dan cursor snapshot tetap menjadi acuan. Perubahan yang lebih baru diproses pada sinkronisasi berikutnya.
+- Halaman perubahan yang selesai tersimpan bersama cursor. Saat snapshot harian, penjadwal membaca perubahan sejak cursor sebelumnya untuk mengenali pegawai yang sempat keluar lalu kembali dan melengkapi status yang tidak disertakan. Status `null` menolak akses. Pada pemuatan awal direktori kosong, pegawai tanpa status belum mendapat akses.
 - Jika gagal, periksa kunci, izin, jaringan dan TLS, lalu jalankan kembali `php spark menara:sync`. Snapshot kosong, tidak lengkap, berulang, atau kehilangan lebih dari separuh pegawai yang belum terhapus ditolak. Hubungi admin Menara, jangan kosongkan tabel. Pegawai yang hilang dari snapshot valid ditandai terhapus, bukan dihapus permanen.
-- Jika cursor lama tidak bisa dipakai, jalankan `php spark menara:sync --snapshot` dari runtime Menara. **Pemulihan manual melewati riwayat perubahan** sehingga pegawai yang sempat keluar lalu kembali bisa luput. Cocokkan riwayat sejak sinkronisasi terakhir dengan admin Menara. Tinjau akses, cabut sesi dan hak admin yang tidak lagi sah, serta periksa antrean pribadi dan kepemilikan rapat sebelum membuka kembali akses.
+- Untuk pemulihan manual, jalankan `php spark menara:sync --snapshot` dari runtime Menara. Jika snapshot tidak menyertakan status pegawai yang belum terhapus, direktori yang sudah terisi memerlukan rekonsiliasi dengan cursor lama. Jika gagal, snapshot tidak disimpan dan cursor tidak maju. Jika cursor tidak valid, minta snapshot dengan status lengkap. Jangan mengosongkan cursor untuk melewati pemeriksaan.
+- **Snapshot manual dengan status lengkap bisa melewati riwayat perubahan.** Cocokkan riwayat keluar dan kembali dengan admin Menara. Tinjau akses, cabut sesi dan hak admin yang tidak lagi sah, serta periksa antrean pribadi dan kepemilikan rapat sebelum membuka kembali akses.
 
 ### Pegawai keluar dan kembali
 
 Saat sinkronisasi mencatat pegawai keluar dari status yang diizinkan atau terhapus, akses akun tertaut dicabut, sesi lama tidak berlaku lagi dan pesan pribadi `pending` untuk pegawai itu dibatalkan. Jika pegawai kembali memenuhi syarat, blokir manual tetap berlaku. Hak admin yang ditangguhkan tidak pulih otomatis. Setelah memeriksa kewenangan pegawai, admin MeetingKu harus mengonfirmasi ulang hak tersebut di **Manajemen Pengguna → Edit**.
+
+Jika pegawai kembali dengan **ID Menara berbeda**, sinkronisasi dan CLI tidak mengganti tautan lama. Setelah sinkronisasi, pastikan admin darurat masih aktif dan belum tertaut. Di **Pengaturan SSO → Tautan dan akses pegawai → Ganti ID Menara**, periksa akun lokal serta kedua ID, lalu ketik ulang NIP. NIP 18 digit harus sama pada ketiganya dan unik di MeetingKu. ID lama harus terhapus atau berstatus `PENSIUN`, `PINDAH` atau `NON_AKTIF`, dan hanya boleh ada satu ID aktif pengganti yang belum tertaut. Jika status tidak jelas, periksa dengan admin Menara.
+
+Penggantian mempertahankan akun, blokir manual dan riwayat rapat. Sesi lama berakhir dan pesan pribadi yang masih menunggu dibatalkan. Konfirmasi ulang hak admin secara terpisah jika masih diperlukan. Di **Konflik data**, periksa catatan terkait dan pilih **Tandai selesai**. Jangan melepas tautan untuk mengganti ID. Selama riwayat ID lama masih memakai NIP yang sama, tautan yang sengaja dilepas tidak dapat dipasang lagi lewat **Hubungkan akun** atau CLI.
 
 Rapat tidak otomatis dihapus atau dialihkan. Untuk rapat mendatang yang pemiliknya tidak bisa mengakses MeetingKu, buka **Semua kegiatan → Tinjau rapat yang perlu dialihkan** (`/meeting/all?handover=1`), pilih **Alihkan**, pilih pegawai yang bisa mengakses aplikasi selain admin darurat, lalu klik **Alihkan meeting**. Periksa pembuat dan riwayat pengalihan di halaman edit.
 
@@ -427,6 +432,8 @@ Catatan:
 
 - Tabel lama `wa_api_keys` tidak diimpor dan `wa_message_queue.api_key_id` diabaikan. Backup lama tetap sensitif.
 - `--truncate` membutuhkan daftar tabel pengganti yang eksplisit. Hentikan app, worker, dan scheduler lebih dulu. Gunakan `--empty-tables` hanya untuk tabel yang dipastikan kosong di snapshot. Untuk dump sebelum tabel penanda ringkasan tersedia, gunakan `--legacy-summary-runs` dengan `wa_settings`, `wa_message_queue`, dan `wa_daily_summary_runs` dalam daftar.
+- Untuk `--truncate` pada `pegawai`, gunakan target yang baru dimigrasi, tanpa penetapan admin darurat, dengan SSO, pembuatan akun dan pembaruan identitas otomatis nonaktif. Tanpa `--truncate`, impor `pegawai` juga ditolak jika ID admin darurat tidak menunjuk ke akun yang ada. Pembatasan ini tidak berlaku untuk `--dry-run` atau impor tabel lain saja.
+- Setelah pemulihan, cabut sesi lama, verifikasi identitas, tetapkan dan uji admin darurat, lalu periksa kembali tautan, status akses, penanda khusus SSO dan hak admin sebelum mengaktifkan kembali SSO atau otomatisasi.
 - ID lama dipertahankan. Baris `pending` atau `processing` dari dump masuk `needs_review`; rekonsiliasi sebelum kirim ulang. Impor tidak menyalakan worker atau scheduler.
 - Target database dan schema mengikuti grup CodeIgniter; tidak perlu menulis password di command.
 - Jangan commit file dump SQL; simpan sementara di server lalu hapus setelah import.

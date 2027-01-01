@@ -275,12 +275,19 @@ class ImportMysqlDumpToPostgres extends BaseCommand
         $pdo->beginTransaction();
         $pdo->exec('SET LOCAL search_path = pg_catalog');
         $pdo->exec('SET LOCAL row_security = off');
+        $settings = $quotedSchema . '.' . $this->quoteIdent($prefix . 'sso_settings');
+        $checkAccounts = isset($qualified['pegawai']) && $this->tableExists($pdo, $settings);
+        if ($checkAccounts) {
+            // Match account administration's lock order, including SELECT FOR UPDATE.
+            $pdo->exec("LOCK TABLE ONLY {$settings} IN EXCLUSIVE MODE");
+        }
         $pdo->exec("LOCK TABLE {$tableList} IN ACCESS EXCLUSIVE MODE");
+        if ($checkAccounts) {
+            $this->guardEmployeeRestore($pdo, $settings, $qualified['pegawai'], $truncate);
+        }
         if ($truncate && isset($qualified[self::MEETING])) {
             $journal = $quotedSchema . '.' . $this->quoteIdent($prefix . self::ZOOM_OPERATIONS);
-            $lookup = $pdo->prepare('SELECT 1 WHERE pg_catalog.to_regclass(?) IS NOT NULL');
-            $lookup->execute([$journal]);
-            if ($lookup->fetchColumn() !== false) {
+            if ($this->tableExists($pdo, $journal)) {
                 $pdo->exec("LOCK TABLE ONLY {$journal} IN SHARE MODE");
                 if ($pdo->query("SELECT 1 FROM ONLY {$journal} LIMIT 1")->fetchColumn() !== false) {
                     throw new RuntimeException('Resolve the target Zoom operations before replacing meetings.');
@@ -349,6 +356,33 @@ class ImportMysqlDumpToPostgres extends BaseCommand
         $pdo->commit();
 
         return [$inserted, $held];
+    }
+
+    private function tableExists(PDO $pdo, string $identifier): bool
+    {
+        $lookup = $pdo->prepare('SELECT 1 WHERE pg_catalog.to_regclass(?) IS NOT NULL');
+        $lookup->execute([$identifier]);
+        return $lookup->fetchColumn() !== false;
+    }
+
+    private function guardEmployeeRestore(PDO $pdo, string $settings, string $employees, bool $truncate): void
+    {
+        if (!$truncate) {
+            // An INSERT cannot replace an existing primary key, but can fill a dangling designation.
+            $dangling = $pdo->query("SELECT 1 FROM ONLY {$settings} s WHERE s.emergency_pegawai_id IS NOT NULL"
+                . " AND NOT EXISTS (SELECT 1 FROM ONLY {$employees} p WHERE p.id = s.emergency_pegawai_id) LIMIT 1");
+            if ($dangling->fetchColumn() !== false) {
+                throw new RuntimeException('Missing target emergency account. Import pegawai into a fresh, migrated target without SSO configuration.');
+            }
+            return;
+        }
+
+        // The initial SSO migration predates the automation flags.
+        foreach ($pdo->query("SELECT * FROM ONLY {$settings}") as $row) {
+            if (isset($row['emergency_pegawai_id']) || !empty($row['enabled']) || !empty($row['auto_create']) || !empty($row['sync_identity'])) {
+                throw new RuntimeException('Target has an emergency account, SSO or automation configured. Replace pegawai only on a fresh, migrated target without SSO configuration.');
+            }
+        }
     }
 
     /** @param array<string, mixed> $config */

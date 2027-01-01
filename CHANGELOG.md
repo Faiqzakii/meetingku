@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Optional Accounts sign-in with a local emergency administrator. Menara sync can provision SSO-only employees before first login for one unit or the explicitly selected whole directory. Preview changes before activation. Existing accounts require explicit linking, and name/NIP updates are optional. MeetingKu never imports roles.
-- Revoke sessions and cancel pending personal WhatsApp messages when employees leave. Scheduled snapshots check for departures followed by a return. Manual snapshot recovery skips that history and requires an access review. Returning administrators need local reconfirmation.
+- Revoke sessions and cancel pending personal WhatsApp messages when employees leave. Scheduled snapshots check for departures followed by a return. Manual recovery can skip that history and requires an access review. Returning administrators need local reconfirmation.
 - Transfer upcoming meetings while preserving the creator, transfer history and pending group edits. Existing host tokens rotate on transfer. Personal handover alerts direct the new owner to the current schedule and links in MeetingKu.
 - **Upgrade:** stop all writers, workers and schedulers, take a full backup and run `php spark migrate` before restarting services. `AutomateMenara` and `AddMeetingOwnershipHistory` follow `AddAccountsSso`. Reversing the schema loses access safeguards and ownership history without undoing account changes or transfers. Resolve suspended administrator grants before rollback or `AutomateMenara` will refuse to downgrade. See [setup and recovery](README.md#accounts-sso-dan-menara).
 
 ### Fixed
+- Require a working emergency administrator and an exact, unique 18-digit NIP for manual linking. Administrators can verify and replace a retired Menara ID without losing the account or meeting history. Replacement revokes sessions, cancels pending personal messages and suspends admin access pending separate approval.
+- Reconcile missing employee statuses before replacing an existing Menara directory. Protect emergency access and active SSO or automation settings during employee imports. See [recovery](README.md#jadwal-dan-pemulihan-data) and [import prerequisites](README.md#import-data-mysql-ke-postgresql).
 - Restrict Zoom host links to the booking owner and administrators, rotate unexpired host tokens, and prevent shared Zoom sessions from being changed or deleted by one booking.
 - Remove legacy session archives, dumps, and logs from the release. Upgrade CodeIgniter, PhpSpreadsheet, and PHPUnit and require PHP 8.2.
 - Commit one WhatsApp claim before sending, quarantine uncertain outcomes for reconciliation, and make daily summary catch-up atomic and idempotent.

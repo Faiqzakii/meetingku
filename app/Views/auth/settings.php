@@ -3,18 +3,15 @@
 <?php
     $url = site_url('admin/sso');
     $candidates = [];
-    $unlinked = [];
     $emergencyName = 'Belum ditetapkan';
     foreach ($employees as $employee) {
         $id = (int) $employee['id'];
         $label = $employee['nama'] . ' (' . $employee['username'] . ')';
         if ($id === $emergencyId) {
             $emergencyName = $label;
-        } elseif ($employee['menara_id'] === null) {
-            $unlinked[$id] = $label . ' · ' . $employee['nip'];
-            if (\App\Libraries\AccountAccess::admin($employee) && $employee['is_active']) {
-                $candidates[$id] = $label;
-            }
+        } elseif ($employee['menara_id'] === null && !$employee['sso_only'] && $employee['is_active']
+            && \App\Libraries\AccountAccess::admin($employee)) {
+            $candidates[$id] = $label;
         }
     }
 ?>
@@ -22,7 +19,7 @@
     .sso-settings { overflow-wrap: anywhere; }
     .sso-settings h2 { font-size: 1rem; font-weight: 700; }
     .sso-settings .sso-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-top: 16px; }
-    .sso-settings .sso-form .field { flex: 1 1 240px; }
+    .sso-settings .sso-form .field { flex: 1 1 240px; min-width: 0; }
     .sso-settings .input { min-width: 0; text-overflow: ellipsis; }
     .sso-settings .table-modern { min-width: 660px; }
     .sso-settings .table-modern td { max-width: 280px; }
@@ -212,32 +209,42 @@
     <section class="card">
         <div class="card-section">
             <h2 id="akses">Tautan dan akses pegawai</h2>
-            <p class="page-subtitle">Periksa NIP sebelum menghubungkan akun. Pegawai yang terhubung harus berstatus AKTIF atau CUTI di Menara, termasuk saat login lokal. Melepas tautan mengakhiri sesi SSO dan menghapus pemeriksaan status Menara untuk login lokal.</p>
-            <?php if ($unlinked && $available): ?>
-                <form class="sso-form" method="post" action="<?= $url ?>">
-                    <?= csrf_field() ?>
-                    <div class="field">
-                        <label class="field-label" for="localAccount">Akun MeetingKU</label>
-                        <select class="input" name="pegawai_id" id="localAccount" required>
-                            <option value="">Pilih akun</option>
-                            <?php foreach ($unlinked as $id => $label): ?>
-                                <option value="<?= $id ?>"><?= esc($label) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label class="field-label" for="menaraAccount">Pegawai Menara</label>
-                        <select class="input" name="menara_id" id="menaraAccount" required>
-                            <option value="">Pilih pegawai</option>
-                            <?php foreach ($available as $record): ?>
-                                <option value="<?= esc($record['menara_id'], 'attr') ?>"><?= esc(($record['nama'] ?? 'Tanpa nama') . ' · ' . ($record['nip'] ?? 'Tanpa NIP') . ' · ' . $record['menara_id']) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <button type="submit" class="btn btn-secondary" name="action" value="link">Hubungkan akun</button>
-                </form>
+            <p class="page-subtitle">Tautan baru memerlukan akun lokal aktif dan NIP 18 digit yang sama dan unik di kedua sistem. Pegawai Menara harus berstatus AKTIF atau CUTI dan tidak terhapus, termasuk saat login lokal.</p>
+            <p class="page-subtitle">Melepas tautan mengakhiri sesi SSO dan menghapus pemeriksaan status Menara untuk login lokal.</p>
+            <?php if (!$emergencyReady): ?>
+                <p>Tetapkan admin darurat lokal yang aktif dan belum tertaut sebelum menghubungkan akun atau mengganti ID Menara.</p>
             <?php else: ?>
-                <p class="page-subtitle"><?= $unlinked ? 'Tidak ada pegawai Menara yang tersedia untuk ditautkan.' : 'Semua akun selain admin darurat sudah terhubung.' ?></p>
+                <p class="page-subtitle">Jika ID lama terhapus atau tidak aktif, penggantian hanya tersedia untuk satu ID aktif yang belum tertaut dengan NIP yang sama. Jika pilihan tidak muncul, periksa status, NIP dan konflik data.</p>
+                <?php foreach ($employees as $employee): ?>
+                    <?php
+                        $id = (int) $employee['id'];
+                        if (!isset($replacements[$id])) {
+                            continue;
+                        }
+                        $new = $replacements[$id];
+                        $old = $new['old'];
+                    ?>
+                    <details>
+                        <summary>Ganti ID Menara: <?= esc($employee['nama']) ?> (<?= esc($employee['username']) ?>)</summary>
+                        <p>MeetingKU #<?= $id ?> · <?= esc($employee['nama']) ?> · NIP <?= esc($employee['nip']) ?> · <?= $employee['is_active'] ? 'Aktif' : 'Nonaktif' ?> ·
+                            <?= bool_val($employee['is_admin']) ? ($employee['admin_suspended'] ? 'Admin ditangguhkan' : 'Admin') : 'Pegawai' ?><?= $employee['sso_only'] ? ' · Khusus SSO' : '' ?></p>
+                        <p>ID lama: <strong><?= esc($old['menara_id']) ?></strong> · <?= esc($old['nama'] ?? 'Tanpa nama') ?> · NIP <?= esc($old['nip']) ?> · <?= $old['deleted'] ? 'Terhapus' : esc($old['status']) ?></p>
+                        <p>ID baru: <strong><?= esc($new['menara_id']) ?></strong> · <?= esc($new['nama'] ?? 'Tanpa nama') ?> · NIP <?= esc($new['nip']) ?> · <?= esc($new['status']) ?></p>
+                        <p>Pastikan kedua ID milik pegawai yang sama. Sesi lama berakhir dan pesan WhatsApp pribadi yang masih menunggu dibatalkan. Rapat dan blokir manual tetap berlaku. Hak admin perlu persetujuan ulang di Manajemen Pengguna.</p>
+                        <form class="sso-form" method="post" action="<?= $url ?>">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="pegawai_id" value="<?= $id ?>">
+                            <input type="hidden" name="old_menara_id" value="<?= esc($employee['menara_id'], 'attr') ?>">
+                            <input type="hidden" name="menara_id" value="<?= esc($new['menara_id'], 'attr') ?>">
+                            <input type="hidden" name="revision" value="<?= esc($new['revision'], 'attr') ?>">
+                            <div class="field">
+                                <label class="field-label" for="confirmNip<?= $id ?>">Ketik ulang NIP untuk mengonfirmasi</label>
+                                <input class="input" id="confirmNip<?= $id ?>" name="confirm_nip" type="text" inputmode="numeric" pattern="[0-9]{18}" maxlength="18" autocomplete="off" required>
+                            </div>
+                            <button type="submit" class="btn btn-primary" name="action" value="replace">Ganti ID Menara</button>
+                        </form>
+                    </details>
+                <?php endforeach; ?>
             <?php endif; ?>
         </div>
         <div class="table-scroll" tabindex="0" role="region" aria-labelledby="akses">
@@ -251,7 +258,12 @@
                         <td><?= $employee['is_active'] ? 'Aktif' : 'Nonaktif' ?></td>
                         <td>
                             <?php if ($employee['menara_id'] === null): ?>
-                                Belum terhubung
+                                <?php if (isset($available[$id])): ?>
+                                    Calon tautan: <?= esc($available[$id]['menara_id']) ?> · <?= esc($available[$id]['status']) ?><br>
+                                    <?= esc($available[$id]['nama'] ?? 'Tanpa nama') ?> <?= esc($available[$id]['nip']) ?>
+                                <?php else: ?>
+                                    Belum terhubung
+                                <?php endif; ?>
                             <?php else: ?>
                                 <?= esc($employee['menara_id']) ?> · <?= $employee['deleted'] ? 'Terhapus' : esc($employee['status'] ?? 'Tidak diketahui') ?><br>
                                 <?= esc($employee['menara_nama'] ?? '') ?> <?= esc($employee['menara_nip'] ?? '') ?>
@@ -269,7 +281,10 @@
                                     <?php else: ?>
                                         Akun Anda
                                     <?php endif; ?>
-                                    <?php if ($employee['menara_id'] !== null && !$employee['sso_only'] && \App\Libraries\AccountAccess::eligible($employee)): ?>
+                                    <?php if (isset($available[$id])): ?>
+                                        <input type="hidden" name="menara_id" value="<?= esc($available[$id]['menara_id'], 'attr') ?>">
+                                        <button type="submit" class="btn btn-secondary btn-sm" name="action" value="link">Hubungkan akun</button>
+                                    <?php elseif ($employee['menara_id'] !== null && !$employee['sso_only'] && \App\Libraries\AccountAccess::eligible($employee)): ?>
                                         <input type="hidden" name="menara_id" value="<?= esc($employee['menara_id'], 'attr') ?>">
                                         <button type="submit" class="btn btn-secondary btn-sm" name="action" value="unlink">Lepas tautan</button>
                                     <?php endif; ?>

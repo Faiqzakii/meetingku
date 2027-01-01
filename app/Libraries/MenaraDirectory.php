@@ -33,13 +33,7 @@ final class MenaraDirectory
             $fetch ??= MenaraClient::configured();
             if ($snapshot) {
                 [$cursor, $records] = MenaraPages::snapshot($fetch);
-                $departures = [];
-                if ($scheduled && $state['cursor'] !== null) {
-                    // A snapshot hides exits followed by a return. Keep its cursor and replay newer data next sync.
-                    foreach (MenaraPages::changes($fetch, $state['cursor']) as [, , , $exits]) {
-                        $departures += $exits;
-                    }
-                }
+                $departures = $this->reconcileSnapshot($fetch, $state['cursor'], $scheduled, $records);
                 $this->commitPage($revision, $cursor, $records, true, $state['requested_at'], $runId, $departures);
             } else {
                 foreach (MenaraPages::changes($fetch, $state['cursor']) as [$cursor, $records, $last, $departures]) {
@@ -50,6 +44,43 @@ final class MenaraDirectory
             $this->finishRun($runId, 'failed', 'Periksa koneksi, izin Menara, migrasi dan data sinkronisasi.');
             throw $error;
         }
+    }
+
+    private function reconcileSnapshot(callable $fetch, ?string $previous, bool $scheduled, array &$records): array
+    {
+        $partial = [];
+        foreach ($records as $id => $record) {
+            if (!$record['deleted'] && !array_key_exists('status', $record)) {
+                $partial[$id] = true;
+            }
+        }
+        if ($previous === null) {
+            if ($partial && $this->db->table('menara_pegawai')->select('menara_id')->get(1)->getRowArray() !== null) {
+                throw new RuntimeException('Snapshot tanpa cursor sebelumnya memerlukan status pegawai lengkap.');
+            }
+            return [];
+        }
+        if (!$scheduled && !$partial) {
+            return [];
+        }
+
+        // History can extend past the snapshot. Never replace an explicit status or advance to a changes cursor.
+        $departures = [];
+        foreach (MenaraPages::changes($fetch, $previous) as [, $changes, , $exits]) {
+            $departures += $exits;
+            foreach ($changes as $id => $change) {
+                if (!isset($partial[$id])) {
+                    continue;
+                }
+                if (array_key_exists('status', $change)) {
+                    $records[$id]['status'] = $change['status'];
+                }
+                if (isset($change['deleted'])) {
+                    $records[$id]['deleted'] = $change['deleted'];
+                }
+            }
+        }
+        return $departures;
     }
 
     private function commitPage(
@@ -235,11 +266,12 @@ final class MenaraDirectory
     private function review(bool $apply, int $emergency): int
     {
         $accounts = $this->locked('pegawai', 'id, nip, menara_id, is_active, is_admin, admin_suspended, sso_only', ' ORDER BY id');
-        $owners = [];
+        $owners = $locals = [];
         $hasEmergency = false;
         foreach ($accounts as $account) {
+            $locals[$account['nip']][] = $account['id'];
             if ($account['menara_id'] !== null) {
-                $owners[$account['menara_id']] = true;
+                $owners[$account['menara_id']] = $account;
             } elseif ($apply && $emergency > 0 && (int) $account['id'] === $emergency) {
                 $hasEmergency = AccountAccess::isEmergency($account, ['emergency_pegawai_id' => $emergency]);
             }
@@ -249,18 +281,12 @@ final class MenaraDirectory
         }
         $directory = $this->db->table('menara_pegawai')->select('menara_id, nip, status, deleted')->get()->getResultArray();
         $employees = array_column($directory, null, 'menara_id');
-        $localCounts = array_count_values(array_filter(array_column($accounts, 'nip'), 'is_string'));
-        $byNip = [];
+        $byNip = MenaraProvisioning::candidatesByNip($directory, $owners, $locals);
         $issues = [];
-        foreach ($directory as $row) {
-            if ($row['nip'] !== null) {
-                $byNip[$row['nip']][] = $row['menara_id'];
-            }
-        }
-        foreach ($byNip as $ids) {
-            if (count($ids) > 1) {
-                foreach ($ids as $id) {
-                    $issues[] = [null, $id, 'NIP ganda di Menara'];
+        foreach ($byNip as $rows) {
+            if (count($rows) > 1) {
+                foreach ($rows as $row) {
+                    $issues[] = [null, $row['menara_id'], 'NIP ganda di Menara'];
                 }
             }
         }
@@ -278,11 +304,11 @@ final class MenaraDirectory
             if ($local === $emergency || (int) $account['is_active'] !== 1) {
                 continue;
             }
-            if (!is_string($nip) || !preg_match('/\A[0-9]{18}\z/', $nip)) {
+            if (!AccountAccess::validNip($nip)) {
                 $issues[] = [$local, null, 'NIP lokal tidak valid'];
                 continue;
             }
-            if ($localCounts[$nip] !== 1) {
+            if (count($locals[$nip]) !== 1) {
                 $issues[] = [$local, null, 'NIP ganda di MeetingKu'];
                 continue;
             }
@@ -293,8 +319,12 @@ final class MenaraDirectory
                 }
                 continue;
             }
-            $id = $matches[0];
-            $employee = $employees[$id];
+            $employee = $matches[0];
+            $id = $employee['menara_id'];
+            if (MenaraPages::identity($id) === null) {
+                $issues[] = [$local, $id, 'ID Menara tidak valid'];
+                continue;
+            }
             if (isset($owners[$id])) {
                 $issues[] = [$local, $id, 'ID Menara sudah ditautkan ke akun lain'];
                 continue;

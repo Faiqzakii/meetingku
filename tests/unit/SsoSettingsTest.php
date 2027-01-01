@@ -1,6 +1,8 @@
 <?php
 
 use App\Libraries\AccountsOidc;
+use App\Libraries\MenaraDirectory;
+use App\Libraries\SsoSettings;
 use App\Models\PegawaiModel;
 use CodeIgniter\HTTP\CURLRequest;
 use CodeIgniter\Security\Exceptions\SecurityException;
@@ -20,6 +22,7 @@ final class SsoSettingsTest extends CIUnitTestCase
     use FeatureTestTrait;
 
     private const PASSWORD = 'test-only-emergency-passphrase';
+    private const NIP = '198501012010011002';
     private array $admin;
 
     protected function setUp(): void
@@ -33,7 +36,7 @@ final class SsoSettingsTest extends CIUnitTestCase
             . "(1, 'Cadangan', '198501012010011001', 'cadangan', ?, 1), "
             . "(2, 'Staf', '198501012010011002', 'staf', ?, 0), "
             . "(3, 'Admin', '198501012010011003', 'admin', ?, 1)", [$hash, $hash, $short]);
-        $this->db->table('menara_pegawai')->insert(['menara_id' => 'm-2', 'nama' => 'Staf', 'status' => 'AKTIF']);
+        $this->db->table('menara_pegawai')->insert(['menara_id' => 'm-2', 'nip' => self::NIP, 'nama' => 'Staf', 'status' => 'AKTIF']);
         $this->admin = ['logged_in' => true, 'pegawai_id' => 1, 'is_admin' => true, 'password_fingerprint' => hash('sha256', $hash)];
         $http = $this->createMock(CURLRequest::class);
         $http->expects($this->never())->method('request');
@@ -100,7 +103,7 @@ final class SsoSettingsTest extends CIUnitTestCase
 
     public function testAdminChangesBetweenAuthenticationAndWriteBlockSettingsAndEmployeeUpdates(): void
     {
-        $settings = new App\Libraries\SsoSettings($this->db);
+        $settings = new SsoSettings($this->db);
         $model = new PegawaiModel($this->db);
         $original = $model->find(2);
         $actor = $model->find(1);
@@ -175,7 +178,7 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->designate();
         $options = ['auto_create' => '1', 'sync_identity' => '1', 'provision_unit' => 'UNIT-A'];
         $this->manage('automation', $options)->assertSessionHas('error');
-        $directory = new App\Libraries\MenaraDirectory($this->db);
+        $directory = new MenaraDirectory($this->db);
         $directory->sync(fn () => ['hasMore' => false, 'snapshotCursor' => 'test', 'data' => [
             ['id' => 'm-2', 'nip' => '198501012010011002', 'status' => 'AKTIF'],
             ['id' => 'new', 'nip' => '198501012010011004', 'namaLengkap' => 'Pegawai Baru',
@@ -238,6 +241,225 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->withSession($user)->get('admin/sso')->assertRedirectTo(base_url('auth/login'));
     }
 
+    private function prepareReplacement(): array
+    {
+        $this->designate();
+        $this->db->table('pegawai')->where('id', 2)->update(['menara_id' => 'm-2']);
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['deleted' => 1]);
+        $this->db->table('menara_pegawai')->insert([
+            'menara_id' => 'M-2', 'nama' => 'Staf Baru', 'nip' => self::NIP, 'status' => 'CUTI',
+        ]);
+        return $this->replacementForm();
+    }
+
+    private function replacementForm(): array
+    {
+        $page = $this->withSession($this->admin)->get('admin/sso');
+        $page->assertSee('Ganti ID Menara');
+        $this->assertSame(1, preg_match('/name="revision" value="([a-f0-9]{64})"/', $page->response()->getBody(), $revision));
+        return [
+            'pegawai_id' => '2', 'old_menara_id' => 'm-2', 'menara_id' => 'M-2',
+            'confirm_nip' => self::NIP, 'revision' => $revision[1],
+        ];
+    }
+
+    public function testLinkAndReplacementRequireAnEligibleEmergencyAdministrator(): void
+    {
+        $link = ['pegawai_id' => '2', 'menara_id' => 'm-2'];
+        $this->withSession($this->admin)->get('admin/sso')->assertDontSee('Hubungkan akun');
+        $this->manage('link', $link)->assertSessionHas('error');
+        $this->assertNull((new PegawaiModel($this->db))->find(2)['menara_id']);
+        $replacement = $this->prepareReplacement();
+        $this->db->table('pegawai')->insert([
+            'id' => 4, 'nama' => 'Lokasi', 'nip' => '000000000000000004', 'username' => 'lokasi', 'password' => '!',
+        ]);
+        $this->db->table('menara_pegawai')->insert(['menara_id' => 'm4', 'nip' => '000000000000000004', 'status' => 'AKTIF']);
+        $normal = ['is_admin' => 1, 'admin_suspended' => 0, 'sso_only' => 0, 'is_active' => 1, 'menara_id' => null];
+        foreach ([[null, []], [99, []], [3, ['is_admin' => 0]], [3, ['admin_suspended' => 1]], [3, ['sso_only' => 1]],
+            [3, ['is_active' => 0]], [3, ['menara_id' => 'other']]] as [$id, $changes]) {
+            $this->db->table('pegawai')->where('id', 3)->update($changes + $normal);
+            $this->db->table('sso_settings')->update(['emergency_pegawai_id' => $id]);
+            $this->manage('link', ['pegawai_id' => 4, 'menara_id' => 'm4'])->assertSessionHas('error');
+            $this->manage('replace', $replacement)->assertSessionHas('error');
+            $this->assertNull((new PegawaiModel($this->db))->find(4)['menara_id']);
+            $this->assertSame('m-2', (new PegawaiModel($this->db))->find(2)['menara_id']);
+        }
+    }
+
+    public function testManualLinkRejectsInvalidNipsInactiveOrAmbiguousAccountsAndOwners(): void
+    {
+        $this->designate();
+        $link = ['pegawai_id' => '2', 'menara_id' => 'm-2'];
+        $model = new PegawaiModel($this->db);
+        foreach (['', '12345', '12345678901234567X', '１９８５０１０１２０１００１１００２', self::NIP . "\n", null] as $nip) {
+            $this->db->table('menara_pegawai')->update(['nip' => $nip]);
+            $this->db->table('pegawai')->where('id', 2)->update(['nip' => $nip ?? self::NIP]);
+            $this->manage('link', $link)->assertSessionHas('error');
+            $this->assertNull($model->find(2)['menara_id']);
+        }
+        $this->db->table('menara_pegawai')->update(['nip' => '198501012010011003']);
+        $this->manage('link', $link)->assertSessionHas('error');
+        $this->db->table('menara_pegawai')->update(['nip' => self::NIP]);
+        $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 0]);
+        $this->manage('link', $link)->assertSessionHas('error');
+        $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 1]);
+        $this->db->table('pegawai')->where('id', 3)->update(['menara_id' => 'm-2']);
+        $this->manage('link', $link)->assertSessionHas('error');
+        $this->db->table('pegawai')->where('id', 3)->update(['menara_id' => null]);
+        $this->db->table('menara_pegawai')->insert(['menara_id' => 'old', 'nip' => self::NIP, 'deleted' => 1]);
+        $this->manage('link', $link)->assertSessionHas('error');
+        $this->assertNull($model->find(2)['menara_id']);
+    }
+
+    public function testLegacyDuplicateLocalNipBlocksLinkAndReplacement(): void
+    {
+        $this->designate();
+        // A legacy import need not have the unique local NIP constraint.
+        $this->db->query('ALTER TABLE pegawai RENAME TO original_pegawai');
+        $this->db->query('CREATE TABLE pegawai AS SELECT * FROM original_pegawai');
+        $this->db->table('pegawai')->where('id', 3)->update(['nip' => self::NIP]);
+        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('error');
+        $this->assertNull((new PegawaiModel($this->db))->find(2)['menara_id']);
+        $this->db->table('pegawai')->where('id', 3)->update(['nip' => '198501012010011003']);
+        $this->db->table('sso_settings')->update(['emergency_pegawai_id' => null]);
+        $replacement = $this->prepareReplacement();
+        $this->db->table('pegawai')->where('id', 3)->update(['nip' => self::NIP]);
+        $this->manage('replace', $replacement)->assertSessionHas('error');
+        $this->assertSame('m-2', (new PegawaiModel($this->db))->find(2)['menara_id']);
+    }
+
+    public function testConfirmedReplacementKeepsOwnershipAndRequiresSeparateAdminApproval(): void
+    {
+        $this->db->table('pegawai')->where('id', 2)->update([
+            'is_admin' => 1, 'sso_only' => 1, 'no_hp' => '081234567890', 'terima_notif_zoom' => 1, 'access_version' => 5,
+        ]);
+        $fields = $this->prepareReplacement();
+        $model = new PegawaiModel($this->db);
+        $before = $model->find(2);
+        $old = $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->get()->getRowArray();
+        $this->db->query('CREATE TABLE meeting (id INTEGER PRIMARY KEY, pegawai_id INTEGER, created_by INTEGER, handover_history TEXT)');
+        $this->db->query("INSERT INTO meeting VALUES (5, 2, 3, 'history')");
+        $this->db->query("INSERT INTO wa_message_queue (meta_meeting_id, meta_pegawai_id, meta_kind, status) VALUES "
+            . "(5,2,'meeting_handover','pending'), (5,2,'new_meeting','pending'), (5,3,'meeting_approved','pending')");
+        $this->manage('replace', $fields)->assertSessionHas('success');
+        $this->manage('replace', $fields)->assertSessionHas('error');
+        $after = $model->find(2);
+        $this->assertSame(array_replace($before, ['menara_id' => 'M-2', 'access_version' => 6, 'admin_suspended' => 1]), $after);
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+        $this->assertSame($old, $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->get()->getRowArray());
+        $this->assertSame(['id' => 5, 'pegawai_id' => 2, 'created_by' => 3, 'handover_history' => 'history'], $this->db->table('meeting')->get()->getRowArray());
+        $queue = $this->db->table('wa_message_queue')->orderBy('id')->get()->getResultArray();
+        $this->assertSame(['cancelled', 'pending', 'pending'], array_column($queue, 'status'));
+        $this->assertSame([2, 2, 3], array_column($queue, 'meta_pegawai_id'));
+        $this->assertSame(1, $this->db->table('auth_logs')->where('pegawai_id', 2)->countAllResults());
+        $this->db->table('sso_settings')->update(['enabled' => 1]);
+        $access = new App\Libraries\AccountAccess($this->db);
+        $this->assertFalse($access->ssoLogin(['sso_menara_id' => 'm-2', 'sso_expires_at' => time() + 600]));
+        $this->assertTrue($access->ssoLogin(['sso_menara_id' => 'M-2', 'sso_expires_at' => time() + 600]));
+        $this->assertFalse(session('is_admin'));
+        $this->postForm('pegawai/update/2', [
+            'revision' => PegawaiModel::revision($after), 'is_admin' => '1', 'confirm_admin' => '1',
+        ], ['auth_method' => 'emergency'] + $this->admin)->assertSessionHas('success');
+        $this->assertSame(0, $model->find(2)['admin_suspended']);
+    }
+
+    public function testReplacementRejectsTamperingAndStaleOrUncertainIdentitiesWithoutRevocation(): void
+    {
+        $fields = $this->prepareReplacement();
+        $this->db->query("INSERT INTO wa_message_queue (meta_pegawai_id, meta_kind, status) VALUES (2,'meeting_approved','pending')");
+        $model = new PegawaiModel($this->db);
+        $original = $model->find(2);
+        foreach (['confirm_nip' => '', 'revision' => 'stale', 'old_menara_id' => 'M-2', 'menara_id' => 'm-2', 'pegawai_id' => '1'] as $key => $value) {
+            $this->manage('replace', [$key => $value] + $fields)->assertSessionHas('error');
+        }
+        $this->manage('link', $fields)->assertSessionHas('error');
+        $this->db->table('pegawai')->where('id', 3)->update(['menara_id' => 'M-2']);
+        $this->manage('replace', $fields)->assertSessionHas('error');
+        $this->db->table('pegawai')->where('id', 3)->update(['menara_id' => null]);
+        $this->db->table('menara_pegawai')->insert(['menara_id' => 'extra', 'status' => 'AKTIF', 'nip' => self::NIP]);
+        $this->manage('replace', $fields)->assertSessionHas('error');
+        $this->db->table('menara_pegawai')->where('menara_id', 'extra')->delete();
+        foreach ([['status' => 'AKTIF'], ['status' => 'CUTI'], ['status' => null], ['status' => 'UNKNOWN'],
+            ['nip' => null], ['nip' => '123'], ['nip' => '198501012010011003']] as $change) {
+            $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update($change + ['deleted' => 0, 'status' => 'PINDAH', 'nip' => self::NIP]);
+            $this->withSession($this->admin)->get('admin/sso')->assertDontSee('Ganti ID Menara');
+            $this->manage('replace', $fields)->assertSessionHas('error');
+        }
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['deleted' => 1, 'nip' => self::NIP, 'status' => 'AKTIF']);
+        foreach ([['deleted' => 1], ['status' => 'PENSIUN'], ['nip' => null], ['nip' => '198501012010011003'], ['nama' => 'Berubah']] as $change) {
+            $this->db->table('menara_pegawai')->where('menara_id', 'M-2')->update($change + ['deleted' => 0, 'nip' => self::NIP, 'status' => 'CUTI']);
+            $this->manage('replace', $fields)->assertSessionHas('error');
+        }
+        $this->assertSame($original, $model->find(2));
+        $this->assertSame('pending', $this->db->table('wa_message_queue')->get()->getRowArray()['status']);
+        $this->assertSame(0, $this->db->table('auth_logs')->countAllResults());
+    }
+
+    public function testOnlyCurrentAdminCanReplaceAndAuditFailureRollsBackSessionAndQueueChanges(): void
+    {
+        $fields = $this->prepareReplacement();
+        $model = new PegawaiModel($this->db);
+        $this->db->table('pegawai')->where('id', 2)->update(['is_admin' => 1]);
+        $this->manage('replace', $fields)->assertSessionHas('error');
+        $this->assertSame('m-2', $model->find(2)['menara_id']);
+        $fields = $this->replacementForm();
+        $admin = $model->find(1);
+        $this->db->table('pegawai')->insert([
+            'id' => 4, 'nama' => 'Pegawai', 'nip' => '000000000000000004', 'username' => 'user', 'password' => $admin['password'],
+        ]);
+        $this->passwordLogin('user')->assertSessionHas('logged_in', true);
+        $this->postForm('admin/sso', ['action' => 'replace'] + $fields, session()->get())->assertRedirectTo(base_url('meeting/calendar'));
+        $this->db->query("INSERT INTO wa_message_queue (meta_pegawai_id, meta_kind, status) VALUES (2,'meeting_approved','pending')");
+        $this->db->query("CREATE TRIGGER stop_audit BEFORE INSERT ON auth_logs BEGIN SELECT RAISE(ABORT,'blocked'); END");
+        $this->manage('replace', $fields)->assertSessionHas('error');
+        $this->assertSame('m-2', $model->find(2)['menara_id']);
+        $this->assertSame(0, $model->find(2)['access_version']);
+        $this->assertSame('pending', $this->db->table('wa_message_queue')->get()->getRowArray()['status']);
+    }
+
+    public function testIntentionalUnlinkCannotBypassHistoricalNipCollision(): void
+    {
+        $fields = $this->prepareReplacement();
+        $this->manage('replace', $fields)->assertSessionHas('success');
+        $this->manage('unlink', ['pegawai_id' => '2', 'menara_id' => 'M-2'])->assertSessionHas('success');
+        $this->manage('link', ['pegawai_id' => '2', 'menara_id' => 'M-2'])->assertSessionHas('error');
+        $this->db->table('menara_sync')->update(['cursor' => 'base', 'last_snapshot_at' => '2026-12-30 00:00:00']);
+        $this->assertSame(0, (new MenaraDirectory($this->db))->link(true));
+        $this->assertNull((new PegawaiModel($this->db))->find(2)['menara_id']);
+    }
+
+    public function testResolvedHistoryDoesNotBlockNameSyncOrReopenDuplicateConflictsUnlessOldIdReturns(): void
+    {
+        $this->prepareReplacement();
+        $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 0]);
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['deleted' => 0, 'status' => 'PENSIUN']);
+        $this->db->table('sso_settings')->update(['auto_create' => 1, 'sync_identity' => 1]);
+        $this->db->table('menara_sync')->update(['cursor' => 'base', 'last_snapshot_at' => '2026-12-30 00:00:00']);
+        $directory = new MenaraDirectory($this->db);
+        $directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'base', 'data' => []]);
+        $this->assertSame(0, $directory->link(true));
+        $this->assertSame('m-2', (new PegawaiModel($this->db))->find(2)['menara_id']);
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+        $this->manage('replace', $this->replacementForm())->assertSessionHas('success');
+        $duplicates = $this->db->table('menara_conflicts')->where('reason', 'NIP ganda di Menara')->get()->getResultArray();
+        $this->assertNotEmpty($duplicates);
+        foreach ($duplicates as $duplicate) {
+            $this->manage('resolve', ['conflict_id' => $duplicate['id']])->assertSessionHas('success');
+        }
+        $directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'base', 'data' => []]);
+        $this->assertSame(0, $directory->link(true));
+        $employee = (new PegawaiModel($this->db))->find(2);
+        $this->assertSame('M-2', $employee['menara_id']);
+        $this->assertSame('Staf Baru', $employee['nama']);
+        $this->assertSame(0, $employee['is_active']);
+        $this->assertSame(0, $this->db->table('menara_conflicts')->where('reason', 'NIP ganda di Menara')->countAllResults());
+        $directory->sync(fn () => ['hasMore' => false, 'nextCursor' => 'returned', 'data' => [
+            ['action' => 'UPDATE', 'pegawai' => ['id' => 'm-2', 'status' => 'AKTIF']],
+        ]]);
+        $this->assertGreaterThan(0, $this->db->table('menara_conflicts')->where('reason', 'NIP ganda di Menara')->countAllResults());
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+    }
+
     public function testRevokedLinkedAccountCannotBeUnlinkedToRestoreLocalAccess(): void
     {
         $this->designate();
@@ -249,6 +471,7 @@ final class SsoSettingsTest extends CIUnitTestCase
 
     public function testAdminCanReviewConflictLinkOnceAndRevokeLocalAccessEvenWhenSsoIsOff(): void
     {
+        $this->designate();
         $this->db->table('menara_conflicts')->insert([
             'pegawai_id' => 2, 'menara_id' => 'm-2', 'reason' => 'NIP duplikat', 'created_at' => date('Y-m-d H:i:s'),
         ]);

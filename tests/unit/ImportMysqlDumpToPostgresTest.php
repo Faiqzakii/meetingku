@@ -190,6 +190,40 @@ final class ImportMysqlDumpToPostgresTest extends CIUnitTestCase
             });
             $this->assertSame(2, (int) $pdo->query("SELECT COUNT(*) FROM {$schema}.fixture_pegawai")->fetchColumn());
 
+            $settings = "{$schema}.fixture_sso_settings";
+            $pdo->exec("CREATE TABLE {$settings} (emergency_pegawai_id BIGINT, enabled SMALLINT, auto_create SMALLINT, sync_identity SMALLINT)");
+            $pdo->exec("INSERT INTO {$settings} VALUES (20, 0, 0, 0)");
+            $pdo->exec("CREATE TABLE {$shadow}.fixture_sso_settings AS SELECT * FROM {$settings}");
+            $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (20, 0);\n", function (string $file) use ($command, $options, $pdo, $settings, $schema): void {
+                $params = $options + ['file' => $file, 'tables' => 'pegawai'];
+                $this->assertSame(EXIT_SUCCESS, $command->run($params + ['dry-run' => null]));
+                foreach (['20, 0, 0, 0', 'NULL, 1, 0, 0', 'NULL, 0, 1, 0', 'NULL, 0, 0, 1'] as $values) {
+                    $pdo->exec("UPDATE {$settings} SET (emergency_pegawai_id, enabled, auto_create, sync_identity) = ({$values})");
+                    $before = $pdo->query("SELECT * FROM {$settings}")->fetch();
+                    $this->resetStreamFilterBuffer();
+                    $this->assertSame(EXIT_ERROR, $command->run($params));
+                    $this->assertStringContainsString('emergency account', $this->getStreamFilterBuffer());
+                    $this->assertSame($before, $pdo->query("SELECT * FROM {$settings}")->fetch());
+                    $this->assertSame(['20:true', '21:false'], $pdo->query("SELECT id || ':' || aktif::text FROM {$schema}.fixture_pegawai ORDER BY id")->fetchAll(PDO::FETCH_COLUMN));
+                }
+            });
+            $pdo->exec("UPDATE {$settings} SET sync_identity = 0");
+            $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (20, 1), (21, 1);\n", function (string $file) use ($command, $options): void {
+                $this->assertSame(EXIT_SUCCESS, $command->run($options + ['file' => $file, 'tables' => 'pegawai']), $this->getStreamFilterBuffer());
+            });
+            $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (19, 1);\n", function (string $file) use ($command, $options, $pdo, $schema, $settings): void {
+                $params = ['file' => $file, 'tables' => 'pegawai', 'group' => $options['group']];
+                $pdo->exec("UPDATE {$settings} SET emergency_pegawai_id = 19");
+                $this->resetStreamFilterBuffer();
+                $this->assertSame(EXIT_ERROR, $command->run($params));
+                $this->assertStringContainsString('emergency account', $this->getStreamFilterBuffer());
+                $this->assertFalse($pdo->query("SELECT id FROM {$schema}.fixture_pegawai WHERE id = 19")->fetchColumn());
+                $pdo->exec("UPDATE {$settings} SET emergency_pegawai_id = 20, enabled = 1");
+                $this->assertSame(EXIT_SUCCESS, $command->run($params), $this->getStreamFilterBuffer());
+                $this->assertSame(19, (int) $pdo->query("SELECT id FROM {$schema}.fixture_pegawai WHERE id = 19")->fetchColumn());
+            });
+
+            $pdo->exec("UPDATE {$settings} SET emergency_pegawai_id = NULL, enabled = 0");
             $pdo->exec("CREATE TABLE {$schema}.untouched_child (id BIGINT REFERENCES {$schema}.fixture_pegawai(id))");
             $pdo->exec("INSERT INTO {$schema}.untouched_child VALUES (20)");
             $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (99, 1);\n", function (string $file) use ($command, $options): void {
@@ -199,6 +233,7 @@ final class ImportMysqlDumpToPostgresTest extends CIUnitTestCase
             $this->assertSame(22, (int) $pdo->query("INSERT INTO {$schema}.fixture_pegawai DEFAULT VALUES RETURNING id")->fetchColumn());
             $this->assertSame(2, (int) $pdo->query("INSERT INTO {$shadow}.fixture_pegawai DEFAULT VALUES RETURNING id")->fetchColumn());
 
+            $pdo->exec("UPDATE {$settings} SET emergency_pegawai_id = 20, enabled = 1");
             $pdo->exec("CREATE TABLE {$schema}.fixture_meeting (id BIGSERIAL PRIMARY KEY)");
             $pdo->exec("INSERT INTO {$schema}.fixture_meeting (id) VALUES (9)");
             $pdo->exec("CREATE TABLE {$schema}.fixture_zoom_operations (meeting_id BIGINT)");

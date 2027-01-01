@@ -20,11 +20,16 @@ final readonly class SsoSettings
     {
         $settings = $this->access->settings();
         $sync = $this->db->table('menara_sync')->where('id', 1)->get()->getRowArray();
-        $employees = $this->access->employeeQuery()->select('p.nip, m.nama AS menara_nama, m.nip AS menara_nip')
+        $employees = $this->access->employeeQuery()->select('p.nip, p.access_version, m.nama AS menara_nama, m.nip AS menara_nip')
             ->orderBy('p.nama')->get()->getResultArray();
-        $available = $this->db->table('menara_pegawai m')->select('m.menara_id, m.nip, m.nama, m.status')
-            ->join('pegawai p', 'p.menara_id = m.menara_id', 'left')->where('p.id', null)
-            ->where('m.deleted', 0)->whereIn('m.status', ['AKTIF', 'CUTI'])->orderBy('m.nama')->get()->getResultArray();
+        $emergencyReady = false;
+        foreach ($employees as $employee) {
+            if (AccountAccess::isEmergency($employee, $settings)) {
+                $emergencyReady = true;
+                break;
+            }
+        }
+        [$available, $replacements] = $emergencyReady ? $this->linkOptions($employees, $settings) : [[], []];
         $conflicts = $this->db->table('menara_conflicts c')
             ->select('c.id, c.pegawai_id, c.menara_id, c.reason, c.created_at, p.username, m.nama, m.nip')
             ->join('pegawai p', 'p.id = c.pegawai_id', 'left')->join('menara_pegawai m', 'm.menara_id = c.menara_id', 'left')
@@ -50,12 +55,14 @@ final readonly class SsoSettings
             'pageTitle' => 'Pengaturan SSO',
             'enabled' => (bool) $settings['enabled'],
             'emergencyId' => (int) $settings['emergency_pegawai_id'],
+            'emergencyReady' => $emergencyReady,
             'lastLogin' => $lastLogin['created_at'] ?? null,
             'lastSync' => $sync['last_sync_at'] ?? null,
             'lastSnapshot' => $sync['last_snapshot_at'] ?? null,
             'requirements' => $this->requirements($settings, $sync, $employees),
             'employees' => $employees,
             'available' => $available,
+            'replacements' => $replacements,
             'conflicts' => $conflicts,
             'options' => $options,
             'automated' => $settings['auto_create'] || $settings['sync_identity'],
@@ -109,7 +116,8 @@ final readonly class SsoSettings
                 'resolve' => $this->resolve(self::positiveId($input['conflict_id'] ?? null)),
                 'automation' => $this->automation($settings, $input),
                 'request_sync' => $this->requestSync(),
-                'link', 'unlink', 'activate', 'deactivate', 'emergency' => $this->employeeChange($settings, $input, $actor),
+                'link', 'replace' => $this->link($settings, $input, $actor),
+                'unlink', 'activate', 'deactivate', 'emergency' => $this->employeeChange($settings, $input, $actor),
                 default => throw new DomainException('Pilih tindakan yang tersedia.'),
             };
             $committed = $this->db->transStatus() && $this->db->transCommit();
@@ -203,6 +211,106 @@ final readonly class SsoSettings
         return 'Konflik ditandai selesai. Jika datanya masih bermasalah, konflik dapat muncul lagi.';
     }
 
+    private function linkOptions(array $employees, array $settings, ?string $nip = null): array
+    {
+        $unique = $this->db->table('pegawai')->select('nip')->groupBy('nip')->having('COUNT(*) = 1');
+        if ($nip !== null) {
+            $unique->where('nip', $nip);
+        }
+        $rows = $this->db->table('menara_pegawai m')->select('m.menara_id, m.nip, m.nama, m.status, m.deleted, p.id AS owner_id')
+            ->join('pegawai p', 'p.menara_id = m.menara_id', 'left')->whereIn('m.nip', $unique)->get();
+        $byNip = [];
+        while ($row = $rows->getUnbufferedRow('array')) {
+            $byNip[$row['nip']][] = $row;
+        }
+        $rows->freeResult();
+
+        $available = $replacements = [];
+        foreach ($employees as $employee) {
+            $id = (int) $employee['id'];
+            if ($id === (int) $settings['emergency_pegawai_id'] || !AccountAccess::validNip($employee['nip'])) {
+                continue;
+            }
+            $matches = $byNip[$employee['nip']] ?? [];
+            if ($employee['menara_id'] === null && ((int) $employee['is_active'] !== 1 || count($matches) !== 1)) {
+                continue;
+            }
+            $new = $old = null;
+            foreach ($matches as $row) {
+                if ($row['nip'] !== $employee['nip'] || MenaraPages::identity($row['menara_id']) === null) {
+                    continue 2;
+                }
+                if ($row['menara_id'] === $employee['menara_id']) {
+                    if ((int) $row['owner_id'] !== $id || !AccountAccess::directoryRetired($row)) {
+                        continue 2;
+                    }
+                    $old = $row;
+                } elseif ($row['owner_id'] !== null) {
+                    continue 2;
+                } elseif (!AccountAccess::directoryRetired($row)) {
+                    if ($new !== null || !AccountAccess::directoryActive($row)) {
+                        continue 2;
+                    }
+                    $new = $row;
+                }
+            }
+            if ($new === null) {
+                continue;
+            }
+            if ($employee['menara_id'] === null) {
+                $available[$id] = $new;
+            } elseif ($old !== null) {
+                $revision = hash('sha256', serialize([$id, $employee['username'], $employee['nama'], $employee['is_active'],
+                    $employee['sso_only'], $employee['is_admin'], $employee['admin_suspended'], $employee['access_version'], $old, $new]));
+                $replacements[$id] = $new + ['old' => $old, 'revision' => $revision];
+            }
+        }
+        return [$available, $replacements];
+    }
+
+    private function link(array $settings, array $input, int $actor): string
+    {
+        $id = self::positiveId($input['pegawai_id'] ?? null);
+        $emergencyId = (int) $settings['emergency_pegawai_id'];
+        $emergency = $emergencyId ? $this->access->employee($emergencyId, true) : null;
+        if (!$emergency || !AccountAccess::isEmergency($emergency, $settings)) {
+            throw new DomainException('Tetapkan admin darurat lokal yang aktif tanpa tautan Menara terlebih dahulu.');
+        }
+        $employee = $this->access->lockForLink($id);
+        if (!$employee || $id === $emergencyId || !AccountAccess::validNip($employee['nip'])) {
+            throw new DomainException('Pilih akun selain admin darurat dengan NIP 18 digit.');
+        }
+        [$available, $replacements] = $this->linkOptions([$employee], $settings, $employee['nip']);
+        $replace = $input['action'] === 'replace';
+        $proposal = $replace ? ($replacements[$id] ?? null) : ($available[$id] ?? null);
+        if (!$proposal || $proposal['menara_id'] !== MenaraPages::identity($input['menara_id'] ?? null)) {
+            throw new DomainException('Tautan tidak tersedia. Periksa kesamaan NIP, data ganda, dan status kedua akun.');
+        }
+        $data = ['menara_id' => $proposal['menara_id']];
+        if ($replace) {
+            if ($employee['menara_id'] !== ($input['old_menara_id'] ?? null) || $proposal['revision'] !== ($input['revision'] ?? null)) {
+                throw new DomainException('Identitas sudah berubah. Muat ulang halaman dan periksa kedua ID Menara.');
+            }
+            if ($employee['nip'] !== ($input['confirm_nip'] ?? null)) {
+                throw new DomainException('NIP konfirmasi tidak cocok. Periksa akun dan kedua ID Menara.');
+            }
+            if (bool_val($employee['is_admin'])) {
+                $data['admin_suspended'] = 1;
+            }
+            $this->access->revoke([$id]);
+            if (!$this->db->table('auth_logs')->insert([
+                'pegawai_id' => $id, 'event' => 'menara_id_replaced_by:' . $actor, 'created_at' => date('Y-m-d H:i:s'),
+            ])) {
+                throw new DatabaseException('Penggantian ID Menara tidak dapat dicatat.');
+            }
+        }
+        if (!$this->db->table('pegawai')->where(['id' => $id, 'menara_id' => $employee['menara_id']])->update($data)
+            || $this->db->affectedRows() !== 1) {
+            throw new DatabaseException('Tautan Menara tidak tersimpan.');
+        }
+        return $replace ? 'ID Menara diganti. Periksa konflik terkait dan tandai selesai.' : 'Akun terhubung ke Menara.';
+    }
+
     private function employeeChange(array $settings, #[\SensitiveParameter] array $input, int $actor): string
     {
         $id = self::positiveId($input['pegawai_id'] ?? null);
@@ -225,23 +333,7 @@ final readonly class SsoSettings
             return 'Admin darurat sudah ditetapkan. Uji login lokal di jendela privat sebelum mengaktifkan SSO.';
         }
 
-        if ($action === 'link') {
-            $menaraId = MenaraPages::identity($input['menara_id'] ?? null);
-            if ($menaraId === null || $employee['menara_id'] !== null) {
-                throw new DomainException('Pilih akun yang belum terhubung dan ID Menara yang valid.');
-            }
-            $record = $this->db->table('menara_pegawai')->where('menara_id', $menaraId)->get()->getRowArray();
-            if (!AccountAccess::directoryActive($record) || $record['menara_id'] !== $menaraId
-                || $this->db->table('pegawai')->where('menara_id', $menaraId)->countAllResults() > 0) {
-                throw new DomainException('Pegawai Menara tidak tersedia atau sudah terhubung ke akun lain.');
-            }
-            if ($record['nip'] !== null && ($record['nip'] !== $employee['nip']
-                || $this->db->table('menara_pegawai')->where('nip', $record['nip'])->countAllResults() !== 1)) {
-                throw new DomainException('NIP berbeda atau ganda. Periksa identitas sebelum menautkan akun.');
-            }
-            $data = ['menara_id' => $menaraId];
-            $message = 'Akun terhubung ke Menara.';
-        } elseif ($action === 'unlink') {
+        if ($action === 'unlink') {
             if ($employee['menara_id'] === null || $employee['menara_id'] !== ($input['menara_id'] ?? null)) {
                 throw new DomainException('Tautan sudah berubah. Periksa kembali data terbaru.');
             }

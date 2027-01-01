@@ -216,6 +216,121 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame('v2', $this->directory->state()['cursor']);
     }
 
+    public function testManualSnapshotResolvesOmittedStatusAcrossSparsePagesAndKeepsExplicitDenials(): void
+    {
+        $this->db->table('pegawai')->where('id', 7)->update(['menara_id' => 'a']);
+        $this->directory->sync(fn () => $this->snapshot('old', [
+            $this->employee('a'), ['id' => 'b', 'status' => 'AKTIF'], ['id' => 'c', 'status' => 'CUTI'],
+        ]));
+        $this->directory->sync(function ($path, $query) {
+            if ($path === 'snapshot') {
+                return $this->snapshot('snapshot', [
+                    ['id' => 'a', 'namaLengkap' => 'Snapshot'], ['id' => 'b', 'status' => null], ['id' => 'c'],
+                ]);
+            }
+            return match ($query['since']) {
+                'old' => $this->changes('middle', 'PINDAH', true),
+                'middle' => ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'namaLengkap' => 'Later']],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'b', 'status' => 'AKTIF']],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'c', 'unitKerja' => null]],
+                ]],
+            };
+        }, snapshot: true);
+        $employee = $this->row('menara_pegawai', ['menara_id' => 'a']);
+        $this->assertSame('PINDAH', $employee['status']);
+        $this->assertSame('Snapshot', $employee['nama']);
+        $this->assertSame(self::NIP, $employee['nip']);
+        $this->assertNull($this->row('menara_pegawai', ['menara_id' => 'b'])['status']);
+        $this->assertSame('CUTI', $this->row('menara_pegawai', ['menara_id' => 'c'])['status']);
+        $this->assertFalse(AccountAccess::eligible((new AccountAccess($this->db))->employee(7)));
+        $this->assertSame('snapshot', $this->directory->state()['cursor']);
+    }
+
+    public function testDailySnapshotResolvesOmittedStatusAndHonoursDeletesUntilLiveReturn(): void
+    {
+        $this->db->table('pegawai')->where('id', 7)->update(['menara_id' => 'a']);
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a'), ['id' => 'b', 'status' => 'AKTIF']]));
+        $this->directory->sync(fn ($path) => $path === 'snapshot'
+            ? $this->snapshot('daily', [['id' => 'a'], ['id' => 'b']])
+            : ['nextCursor' => 'daily', 'hasMore' => false, 'data' => [
+                ['action' => 'DELETE', 'pegawai' => ['id' => 'a']],
+                ['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'status' => 'AKTIF']],
+                ['action' => 'UPDATE', 'pegawai' => ['id' => 'b', 'status' => 'PINDAH']],
+            ]], snapshot: true, scheduled: true);
+        $access = new AccountAccess($this->db);
+        $this->assertFalse(AccountAccess::eligible($access->employee(7)));
+        $this->assertSame(1, $this->row('menara_pegawai', ['menara_id' => 'a'])['deleted']);
+        $this->assertSame('PINDAH', $this->row('menara_pegawai', ['menara_id' => 'b'])['status']);
+        $this->directory->sync(fn ($path) => $path === 'snapshot'
+            ? $this->snapshot('return', [['id' => 'a'], ['id' => 'b']])
+            : ['nextCursor' => 'return', 'hasMore' => false, 'data' => [
+                ['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'deleted' => false, 'status' => 'CUTI']],
+            ]], snapshot: true);
+        $this->assertTrue(AccountAccess::eligible($access->employee(7)));
+        $this->assertSame('CUTI', $access->employee(7)['status']);
+        $this->assertSame(1, $this->row('pegawai')['admin_suspended']);
+    }
+
+    public function testPartialSnapshotReturnKeepsGrantsRevokedAndCannotOverrideExplicitInactivity(): void
+    {
+        $this->db->table('pegawai')->where('id', 7)->update(['menara_id' => 'a']);
+        $this->directory->sync(fn () => $this->snapshot('old', [
+            $this->employee('a'), ['id' => 'b', 'status' => 'AKTIF'], ['id' => 'c', 'status' => 'CUTI'],
+        ]));
+        $this->directory->sync(function ($path, $query) {
+            if ($path === 'snapshot') {
+                return $this->snapshot('daily', [['id' => 'a'], ['id' => 'b', 'status' => 'PINDAH'], ['id' => 'c']]);
+            }
+            return match ($query['since']) {
+                'old' => $this->changes('mid', 'PINDAH', true),
+                'mid' => ['nextCursor' => 'later', 'hasMore' => false, 'data' => [
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'a', 'status' => 'CUTI']],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'b', 'status' => 'AKTIF']],
+                    ['action' => 'UPDATE', 'pegawai' => ['id' => 'c', 'status' => null]],
+                ]],
+            };
+        }, snapshot: true, scheduled: true);
+        $this->assertSame('CUTI', $this->row('menara_pegawai', ['menara_id' => 'a'])['status']);
+        $this->assertSame('PINDAH', $this->row('menara_pegawai', ['menara_id' => 'b'])['status']);
+        $this->assertNull($this->row('menara_pegawai', ['menara_id' => 'c'])['status']);
+        $this->assertSame(1, $this->row('pegawai')['admin_suspended']);
+        $this->assertSame(1, $this->row('pegawai')['access_version']);
+        $this->assertSame('daily', $this->directory->state()['cursor']);
+    }
+
+    public function testCompleteLiveRecordWinsOverHistoricalDeleteWhenAnotherStatusIsOmitted(): void
+    {
+        $this->db->table('pegawai')->where('id', 7)->update(['menara_id' => 'a']);
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a'), ['id' => 'b', 'status' => 'CUTI']]));
+        $this->directory->sync(fn ($path) => $path === 'snapshot'
+            ? $this->snapshot('new', [['id' => 'a', 'deleted' => false, 'status' => 'AKTIF'], ['id' => 'b']])
+            : ['nextCursor' => 'new', 'hasMore' => false, 'data' => [
+                ['action' => 'DELETE', 'pegawai' => ['id' => 'a']],
+                ['action' => 'UPDATE', 'pegawai' => ['id' => 'b', 'status' => 'PINDAH']],
+            ]], snapshot: true);
+        $this->assertTrue(AccountAccess::eligible((new AccountAccess($this->db))->employee(7)));
+        $this->assertSame('PINDAH', $this->row('menara_pegawai', ['menara_id' => 'b'])['status']);
+        $this->assertSame(1, $this->row('pegawai')['admin_suspended']);
+        $this->assertSame(1, $this->row('pegawai')['access_version']);
+    }
+
+    public function testPartialSnapshotCannotSkipFailedHistoryOrReuseRowsAfterCursorReset(): void
+    {
+        $this->directory->sync(fn () => $this->snapshot('old', [$this->employee('a')]));
+        $before = $this->row('menara_pegawai');
+        $state = $this->directory->state();
+        $snapshot = $this->snapshot('new', [['id' => 'a', 'namaLengkap' => 'Changed']]);
+        $this->reject(fn ($path, $query) => $path === 'snapshot' ? $snapshot
+            : ($query['since'] === 'old' ? $this->changes('mid', 'PINDAH', true) : throw new RuntimeException('Invalid cursor')), true);
+        $this->assertSame($state, $this->directory->state());
+        $this->assertSame($before, $this->row('menara_pegawai'));
+        $this->db->table('menara_sync')->where('id', 1)->update(['cursor' => null]);
+        $this->reject(fn () => $snapshot);
+        $this->assertNull($this->directory->state()['cursor']);
+        $this->assertSame($before, $this->row('menara_pegawai'));
+    }
+
     public function testDailySnapshotDetectsDepartureFollowedByReturnAndKeepsSnapshotCursor(): void
     {
         $this->db->table('pegawai')->where('id', 7)->update(['menara_id' => 'a']);

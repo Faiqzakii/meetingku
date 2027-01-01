@@ -40,6 +40,12 @@ final readonly class AccountAccess
         return $this->employeeRow($this->employeeQuery()->where('p.id', $id), $lock);
     }
 
+    public function lockForLink(int $id): ?array
+    {
+        $query = $this->employeeQuery()->select('p.nip, p.access_version')->where('p.id', $id);
+        return $this->employeeRow($query, true);
+    }
+
     private function employeeRow(BaseBuilder $builder, bool $lock): ?array
     {
         $query = $builder->getCompiledSelect();
@@ -89,6 +95,17 @@ final readonly class AccountAccess
     {
         return $record !== null && in_array($record['deleted'], [0, '0'], true)
             && in_array($record['status'], ['AKTIF', 'CUTI'], true);
+    }
+
+    public static function directoryRetired(array $record): bool
+    {
+        return in_array($record['deleted'], [1, '1'], true)
+            || (in_array($record['deleted'], [0, '0'], true) && in_array($record['status'], ['PENSIUN', 'PINDAH', 'NON_AKTIF'], true));
+    }
+
+    public static function validNip(mixed $nip): bool
+    {
+        return is_string($nip) && preg_match('/\A[0-9]{18}\z/', $nip) === 1;
     }
 
     public static function admin(array $employee): bool

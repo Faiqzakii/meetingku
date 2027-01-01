@@ -25,7 +25,6 @@ final class MenaraProvisioning
         $accounts = $db->table('pegawai')->select('id, nama, nip, username, menara_id, is_admin, admin_suspended, is_active, sso_only')
             ->orderBy('id')->get()->getResultArray();
         $directory = array_column($people, null, 'menara_id');
-        $nipCounts = array_count_values(array_filter(array_column($people, 'nip'), 'is_string'));
         $byNip = $byId = $usernames = [];
         foreach ($accounts as $account) {
             $byNip[$account['nip']][] = $account['id'];
@@ -37,6 +36,7 @@ final class MenaraProvisioning
                 $this->emergencyReady = true;
             }
         }
+        $candidates = self::candidatesByNip($people, $byId, $byNip);
         foreach ($accounts as $account) {
             $id = $account['menara_id'];
             $nip = $account['nip'];
@@ -50,7 +50,7 @@ final class MenaraProvisioning
                 } else {
                     ++$this->linked;
                 }
-            } elseif ((int) $account['id'] !== (int) $settings['emergency_pegawai_id'] && !isset($nipCounts[$nip])) {
+            } elseif ((int) $account['id'] !== (int) $settings['emergency_pegawai_id'] && !isset($candidates[$nip])) {
                 $this->missing[] = $account['id'];
             }
         }
@@ -61,7 +61,7 @@ final class MenaraProvisioning
             $name = trim((string) $person['nama']);
             $owners = $byNip[$nip] ?? [];
             $local = $account['id'] ?? $owners[0] ?? null;
-            if ($nip !== null && $nipCounts[$nip] > 1) {
+            if ($nip !== null && count($candidates[$nip]) > 1) {
                 $this->conflicts[] = [$local, $id, 'NIP ganda di Menara'];
                 continue;
             }
@@ -73,7 +73,11 @@ final class MenaraProvisioning
                 ++$this->excluded;
                 continue;
             }
-            if ($nip === null || !preg_match('/\A[0-9]{18}\z/', $nip)) {
+            if (MenaraPages::identity($id) === null) {
+                $this->conflicts[] = [$local, $id, 'ID Menara tidak valid'];
+                continue;
+            }
+            if (!AccountAccess::validNip($nip)) {
                 $this->conflicts[] = [$local, $id, 'NIP Menara belum lengkap'];
                 continue;
             }
@@ -109,6 +113,38 @@ final class MenaraProvisioning
                 $this->create[] = ['nama' => $name, 'nip' => $nip, 'username' => $nip, 'menara_id' => $id];
             }
         }
+    }
+
+    /** Only an exact existing link can disambiguate a live identity from its unowned history. */
+    public static function candidatesByNip(array $people, array $owners, array $locals): array
+    {
+        $groups = [];
+        foreach ($people as $row) {
+            if ($row['nip'] !== null) {
+                $groups[$row['nip']][] = $row;
+            }
+        }
+        foreach ($groups as $nip => $rows) {
+            if (count($rows) === 1 || count($locals[$nip] ?? []) !== 1) {
+                continue;
+            }
+            $current = null;
+            foreach ($rows as $row) {
+                $owner = $owners[$row['menara_id']] ?? null;
+                if ($owner === null && AccountAccess::directoryRetired($row)) {
+                    continue;
+                }
+                if ($owner === null || $owner['nip'] !== $row['nip'] || !AccountAccess::validNip($row['nip'])
+                    || !AccountAccess::directoryActive($row) || $current !== null) {
+                    continue 2;
+                }
+                $current = $row;
+            }
+            if ($current !== null) {
+                $groups[$nip] = [$current];
+            }
+        }
+        return $groups;
     }
 
     public function preview(array $options, array $settings, array $state): array
