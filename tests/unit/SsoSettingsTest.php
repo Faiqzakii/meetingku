@@ -112,6 +112,7 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->db->table('menara_sync')->update(['cursor' => 'one']);
         $this->manage('enable')->assertSessionHas('success');
         $this->assertSame(1, $this->db->table('sso_settings')->get()->getRowArray()['enabled']);
+        $this->db->table('menara_sync_runs')->update(['status' => 'failed']);
         $this->withSession($ordinary)->get('auth/login')->assertSee('Masuk dengan Accounts');
         $this->assertNull(session()->get('logged_in'));
         $this->passwordLogin('staf')->assertSessionHas('error');
@@ -126,6 +127,69 @@ final class SsoSettingsTest extends CIUnitTestCase
         $this->passwordLogin('staf')->assertSessionHas('logged_in', true);
         $this->postForm('logout', [], session()->get())->assertRedirectTo(site_url('login?logged_out=1'));
         $this->assertNull(session()->get('logged_in'));
+    }
+
+    public function testReadySyncDoesNotReplaceTheOtherActivationRequirements(): void
+    {
+        $this->snapshot();
+        $this->db->table('pegawai')->where('id', 2)->update(['menara_id' => 'm-2']);
+        $this->manage('enable')->assertSessionHas('error');
+        $this->assertStringContainsString('admin darurat', session('error'));
+        $this->designate();
+        $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 0]);
+        $this->manage('enable')->assertSessionHas('error');
+        $this->assertStringContainsString('akun aktif', session('error'));
+        $this->db->table('pegawai')->where('id', 2)->update(['is_active' => 1]);
+        Services::injectMock('accounts', new AccountsOidc('http://invalid', '', '', 'http://localhost'));
+        $this->manage('enable')->assertSessionHas('error');
+        $this->assertStringContainsString('konfigurasi Accounts', session('error'));
+        $this->assertSame(0, $this->db->table('sso_settings')->get()->getRowArray()['enabled']);
+    }
+
+    public function testEnableRechecksDirectoryAfterRenderingAndShowsTheSameReason(): void
+    {
+        $this->designate();
+        $this->snapshot();
+        $this->manage('link', $this->linkForm())->assertSessionHas('success');
+        $settings = new SsoSettings($this->db);
+        $sync = $this->db->table('menara_sync')->get()->getRowArray();
+        $run = $this->db->table('menara_sync_runs')->get()->getRowArray();
+        $old = date('Y-m-d H:i:s', time() - 3600);
+        foreach ([
+            [[], ['status' => 'running'], 'belum selesai'],
+            [[], ['status' => 'failed'], 'terakhir gagal'],
+            [['last_sync_at' => $old, 'last_snapshot_at' => $old], ['started_at' => $old, 'finished_at' => $old], '30 menit'],
+            [['last_snapshot_at' => date('Y-m-d H:i:s', time() - 37 * 3600)], [], '36 jam'],
+            [['requested_at' => $old], [], 'Permintaan belum selesai'],
+            [['cursor' => ' invalid'], [], 'sinkronisasi penuh'],
+            [['revision' => 0], [], 'belum dapat diverifikasi'],
+            [[], ['finished_at' => null], 'belum dapat diverifikasi'],
+            [[], null, 'belum dapat diverifikasi'],
+            [null, [], 'sinkronisasi penuh'],
+        ] as [$state, $history, $reason]) {
+            $this->assertSame([], $settings->overview()['requirements']);
+            $this->db->table('menara_sync')->emptyTable();
+            $this->db->table('menara_sync_runs')->emptyTable();
+            if ($state !== null) {
+                $this->db->table('menara_sync')->insert($state + $sync);
+            }
+            if ($history !== null) {
+                $this->db->table('menara_sync_runs')->insert($history + $run);
+            }
+            $this->manage('enable')->assertSessionHas('error');
+            $this->assertSame(0, $this->db->table('sso_settings')->get()->getRowArray()['enabled']);
+            $warning = session('error');
+            $this->assertStringContainsString($reason, $warning);
+            $this->assertSame([$warning], $settings->overview()['requirements']);
+            if ($reason === 'belum selesai') {
+                $page = $this->withSession($this->admin)->get('admin/sso');
+                $page->assertSee($warning);
+                $this->assertMatchesRegularExpression('/<button[^>]*value="enable"[^>]*disabled/', $page->response()->getBody());
+            }
+            $this->db->table('menara_sync')->replace($sync);
+            $this->db->table('menara_sync_runs')->replace($run);
+        }
+        $this->manage('enable')->assertSessionHas('success');
     }
 
     public function testAdminChangesBetweenAuthenticationAndWriteBlockSettingsAndEmployeeUpdates(): void
@@ -487,6 +551,7 @@ final class SsoSettingsTest extends CIUnitTestCase
         $page = $this->withSession($emergency)->get('admin/sso?simulate=1&sync_identity=1');
         $page->assertStatus(200);
         $page->assertSee('Penautan dan penggantian ID belum tersedia');
+        $page->assertSee('Nonaktifkan SSO');
         $page->assertDontSee('Hubungkan akun');
         $this->postForm('admin/sso', ['action' => 'disable'], $emergency)->assertSessionHas('success');
         $this->passwordLogin('staf')->assertSessionHas('logged_in', true);

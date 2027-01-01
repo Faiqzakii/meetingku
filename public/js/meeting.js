@@ -157,7 +157,7 @@ function initMeetings() {
                 detail.querySelector('[data-action="approved"]').hidden = !canApprove || !active;
                 detail.querySelector('[data-action="rejected"]').hidden = !canApprove;
                 detail.querySelector('[data-action="manual"]').hidden = !canSetZoom;
-                detail.querySelector('[data-action="send"]').hidden = !canSetZoom || props.hasZoomMeeting || !!props.zoom_join_url;
+                detail.querySelector('[data-action="send"]').hidden = !canSetZoom || props.hasZoomMeeting;
             }
             const hasUrl = /^https?:\/\//i.test(props.zoom_join_url);
             byId('eventZoom').hidden = !zoom || (!hasUrl && !canSetZoom);
@@ -211,11 +211,12 @@ function initMeetings() {
             const props = current.extendedProps;
             const type = button.dataset.action;
             const zoom = ['Online', 'Hybrid'].includes(props.tipe);
+            const replaceLink = type === 'send' && props.zoom_join_url;
             const actions = {
                 approved: ['status', 'Setujui meeting?', 'Setujui', 'Ruangan akan dipesan.' + (zoom ? ' Setelah disetujui, Anda bisa membuat sesi Zoom atau memasukkan tautan sendiri.' : '')],
                 rejected: ['status', 'Tolak meeting?', 'Tolak', 'Permintaan meeting akan ditolak. Ruangan tidak akan dipesan.'],
                 delete: ['delete', 'Hapus meeting?', 'Hapus meeting', 'Meeting akan dihapus dari jadwal. Tindakan ini tidak dapat dibatalkan.'],
-                send: ['send-zoom', 'Kirim Zoom?', 'Buat dan kirim', 'MeetingKu akan membuat sesi Zoom dan mengantrekan tautan untuk dikirim melalui WhatsApp jika notifikasi aktif dan nomor pemohon tersedia.'],
+                send: ['send-zoom', replaceLink ? 'Ganti tautan Zoom manual?' : 'Kirim Zoom?', 'Buat dan kirim', 'MeetingKu akan membuat sesi Zoom dan mengantrekan tautan untuk dikirim melalui WhatsApp jika notifikasi aktif dan nomor pemohon tersedia.'],
                 manual: ['manual-zoom', 'Tautan Zoom manual', 'Simpan tautan', 'Gunakan tautan peserta dari zoom.us, bukan tautan host. Perubahan tautan dapat memicu notifikasi WhatsApp.'],
             };
             const [path, title, label, message] = actions[type];
@@ -234,7 +235,7 @@ function initMeetings() {
             submit.textContent = label;
             submit.classList.toggle('destructive', ['delete', 'rejected'].includes(type));
             heading.textContent = title;
-            byId('actionText').textContent = message;
+            byId('actionText').textContent = replaceLink ? `Tautan manual akan diganti dengan tautan sesi baru. ${message}` : message;
             detail.hidden = true;
             action.hidden = false;
             dialog.scrollTop = 0;

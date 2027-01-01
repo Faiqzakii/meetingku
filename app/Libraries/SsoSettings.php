@@ -71,7 +71,7 @@ final readonly class SsoSettings
             'lastLogin' => $lastLogin['created_at'] ?? null,
             'lastSync' => $sync['last_sync_at'] ?? null,
             'lastSnapshot' => $sync['last_snapshot_at'] ?? null,
-            'requirements' => $this->requirements($settings, $sync, $employees),
+            'requirements' => $this->requirements($settings, $employees, $activity['warning']),
             'employees' => $employees,
             'available' => $available,
             'replacements' => $replacements,
@@ -84,14 +84,14 @@ final readonly class SsoSettings
         ];
     }
 
-    private function requirements(array $settings, ?array $sync, array $employees): array
+    private function requirements(array $settings, array $employees, ?string $syncWarning = null): array
     {
         $missing = [];
         if (!Services::accounts()->configured()) {
             $missing[] = 'Periksa alamat HTTPS MeetingKU dan konfigurasi Accounts di server.';
         }
-        if (empty($sync['last_snapshot_at']) || ($sync['cursor'] ?? '') === '') {
-            $missing[] = 'Jalankan sinkronisasi awal Menara.';
+        if ($syncWarning !== null) {
+            $missing[] = $syncWarning;
         }
         $emergency = false;
         $linked = false;
@@ -163,9 +163,9 @@ final readonly class SsoSettings
     private function toggle(array $settings, bool $enabled): string
     {
         if ($enabled) {
-            $sync = $this->db->table('menara_sync')->where('id', 1)->get()->getRowArray();
+            (new MenaraDirectory($this->db))->requireReady();
             $employees = $this->access->employeeQuery()->where('p.is_active', 1)->get()->getResultArray();
-            $missing = $this->requirements($settings, $sync, $employees);
+            $missing = $this->requirements($settings, $employees);
             if ($missing !== []) {
                 throw new DomainException(implode(' ', $missing));
             }

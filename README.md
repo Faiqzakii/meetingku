@@ -117,6 +117,8 @@ Pastikan cookie sesi `Secure`, `HttpOnly`, `SameSite=Lax`, jam server akurat dan
 
 ### Memuat data dan menautkan akun
 
+`menara:sync` hanya menerima tiga bentuk: tanpa opsi, `--snapshot` atau `--snapshot --skip-history`. Tulis opsi tanpa nilai. Argumen tambahan seperti `--snapshot false` dan `--snapshot 0` ditolak. Untuk sinkronisasi biasa, hilangkan `--snapshot`.
+
 Jalankan dari host tepercaya dengan konfigurasi deployment. Subcommand setelah `php spark` juga bisa dijalankan langsung tanpa Docker.
 
 ```bash
@@ -131,7 +133,7 @@ docker compose --profile menara run --rm --no-deps meetingku-menara php spark me
 docker compose --profile menara up -d --build meetingku-menara
 ```
 
-**Sebelum menambah, menautkan (termasuk `--apply`) atau mengganti ID**, pastikan admin darurat aktif tanpa tautan, cursor valid, snapshot lengkap berusia maksimal 36 jam dan sinkronisasi terakhir tercatat berhasil dalam 30 menit terakhir. Jika proses masih berjalan, gagal, hanya selesai sebagian atau permintaan tertunda lebih dari 10 menit, penulisan ditolak. Periksa riwayat di **Pengaturan SSO**, atasi kegagalan dan pilih **Minta sinkronisasi** bila perlu.
+**Sebelum mengaktifkan SSO, menambah atau menautkan akun (termasuk `--apply`), atau mengganti ID**, pastikan admin darurat aktif tanpa tautan, cursor valid, snapshot lengkap berusia maksimal 36 jam dan sinkronisasi terakhir tercatat berhasil dalam 30 menit terakhir. Jika proses masih berjalan, gagal, hanya selesai sebagian atau permintaan tertunda lebih dari 10 menit, tindakan tersebut ditolak. Periksa riwayat di **Pengaturan SSO**, atasi kegagalan dan pilih **Minta sinkronisasi** bila perlu. Admin darurat tetap bisa masuk dan menonaktifkan SSO saat sinkronisasi bermasalah.
 
 Hanya akun aktif selain admin darurat dan pegawai Menara `AKTIF` atau `CUTI` yang belum tertaut dan tidak terhapus yang bisa dipasangkan. NIP harus **persis sama, terdiri dari 18 digit (0–9), dan unik di kedua sistem**. Jika data tidak cocok, perbaiki di sumbernya. Saat login, hanya `menara_id` yang dicocokkan, peka huruf besar/kecil. `sub` dapat berubah.
 
@@ -176,7 +178,7 @@ Pengalihan mengganti token host yang sudah ada, termasuk untuk tautan Zoom manua
 
 ### Uji sebelum mengaktifkan SSO
 
-Siapkan HTTPS dan konfigurasi Accounts, snapshot lengkap beserta cursor, admin darurat aktif tanpa tautan, dan minimal satu akun tertaut yang memenuhi syarat. Periksa seluruh akun yang memerlukan akses. Aktifkan sakelar **Pengaturan SSO** di lingkungan uji terlebih dahulu.
+Siapkan HTTPS dan konfigurasi Accounts, penuhi [syarat sinkronisasi dan admin darurat](#memuat-data-dan-menautkan-akun), dan pastikan minimal satu akun tertaut memenuhi syarat. Periksa seluruh akun yang memerlukan akses. Aktifkan sakelar **Pengaturan SSO** di lingkungan uji terlebih dahulu.
 
 - Uji dengan penyedia asli dan akun uji berizin. Pastikan **ID token terverifikasi benar-benar memuat `menara_id`** meskipun klaim itu tidak tercantum di discovery. Jangan salin token ke layanan lain atau log. Tautan Google pertama dengan NIP dan kode WhatsApp dilakukan di Accounts.
 - Uji login melalui `/login`, peran lokal, penolakan login yang dibatalkan, akun tidak tertaut atau nonaktif tanpa akun baru, dan penghapusan di Menara. Pastikan perubahan dan snapshot terjadwal berhasil.
@@ -331,6 +333,8 @@ Cadangkan database. Hentikan penulisan aplikasi, `meetingku-worker`, dan `meetin
 ### Upgrade konsistensi booking, Zoom, dan antrean
 
 Cadangkan database, hentikan penulisan app, worker, dan scheduler, lalu jalankan `php spark migrate` dari image baru sebelum membuat ulang keempat service. Migrasi menambah metadata penerima dan versi booking pada antrean serta tabel operasi Zoom yang belum selesai. Pengguna dengan sesi dari versi lama harus login ulang. Halaman edit yang lama perlu dimuat ulang.
+
+Pada meeting Online atau Hybrid yang sudah disetujui dan belum berakhir, admin bisa memilih **Kirim Zoom** jika belum ada ID meeting Zoom. Jika sudah ada tautan manual tanpa ID (misalnya `https://zoom.us/my/nama-ruangan`), pilih **Buat dan kirim** untuk menggantinya dengan tautan sesi baru atau **Batal** untuk mempertahankannya.
 
 Jika Zoom belum selesai dibuat, disinkronkan, atau dihapus, lihat operasi yang tertunda dari host tepercaya:
 

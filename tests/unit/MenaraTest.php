@@ -8,10 +8,15 @@ use App\Database\Migrations\DisableMenaraAutoCreation;
 use App\Libraries\AccountAccess;
 use App\Libraries\MenaraClient;
 use App\Libraries\MenaraDirectory;
+use CodeIgniter\CLI\CLI;
+use CodeIgniter\CLI\Console;
 use CodeIgniter\Database\SQLite3\Connection;
 use CodeIgniter\Database\SQLite3\Forge;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\StreamFilterTrait;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use Tests\Support\Libraries\PegawaiTestDatabase;
 
 final class MenaraTest extends CIUnitTestCase
 {
@@ -241,10 +246,45 @@ final class MenaraTest extends CIUnitTestCase
         $this->assertSame(self::NIP, $this->row('menara_pegawai', ['menara_id' => 'b'])['nip']);
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testSparkSyncOnlyStartsRunsForBareSnapshotAndRecoveryFlags(): void
+    {
+        $db = PegawaiTestDatabase::create();
+        $db->table('menara_sync')->update(['cursor' => 'prior']);
+        // Stop accepted commands at client configuration, before any HTTP request.
+        $_ENV['MENARA_URL'] = '';
+        $spark = function (array $args): void {
+            $_SERVER['argv'] = ['spark', 'menara:sync', ...$args];
+            CLI::init();
+            $this->resetStreamFilterBuffer();
+            $this->assertSame(EXIT_ERROR, (new Console())->run(), implode(' ', $args));
+        };
+        foreach ([
+            ['--snapshot', 'false'], ['--snapshot', '0'], ['--snapshot', 'true'], ['--snapshot', ''],
+            ['--snapshot=false'], ['--snapshot='], ['-snapshot'], ['-'], ['--snapshop'], ['extra'],
+            ['--snapshot', '--snapshot'], ['--snapshot', 'false', '--snapshot'], ['--snapshot', '--unknown'],
+            ['extra', '--snapshot'], ['--skip-history'], ['--snapshot', '-skip-history'],
+            ['--snapshot', '--skip-history=0'], ['--snapshot', '--skip-history', 'false'],
+            ['--snapshot', 'true', '--skip-history'], ['--skip-history', '--snapshot', '0'],
+            ['--snapshot', '--skip-history', '--skip-history'], ['--skip-history', 'false', '--skip-history', '--snapshot'],
+        ] as $args) {
+            $spark($args);
+            $this->assertStringContainsString('--snapshot', $this->getStreamFilterBuffer(), implode(' ', $args));
+        }
+        $this->assertSame(0, $db->table('menara_sync_runs')->countAllResults());
+        foreach ([[], ['--snapshot'], ['--snapshot', '--skip-history'], ['--skip-history', '--snapshot']] as $args) {
+            $spark($args);
+        }
+        $runs = $db->table('menara_sync_runs')->orderBy('id')->get()->getResultArray();
+        $this->assertSame(['changes', 'snapshot', 'snapshot', 'snapshot'], array_column($runs, 'kind'));
+    }
+
     public function testSkipHistoryRequiresManualSnapshotInCommandAndDirectory(): void
     {
         $command = new MenaraSync(service('logger'), service('commands'));
-        foreach ([['skip-history' => null], ['snapshot' => null, 'skip-history' => 'false']] as $options) {
+        foreach ([['skip-history' => null], ['snapshot' => null, 'skip-history' => 'false'],
+            ['snapshot' => false], ['snapshot' => 0], ['snapshot' => true], ['snapshot' => []]] as $options) {
             $this->resetStreamFilterBuffer();
             $this->assertSame(EXIT_ERROR, $command->run($options));
             $this->assertStringContainsString('--snapshot', $this->getStreamFilterBuffer());

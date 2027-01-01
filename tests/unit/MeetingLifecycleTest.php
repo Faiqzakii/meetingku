@@ -236,6 +236,31 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->assertSame(0, $this->db->table('zoom_operations')->countAllResults());
     }
 
+    public function testOnlyCurrentBookingCanReplaceManualZoomWithoutMeetingId(): void
+    {
+        (new CreateZoomOperations(new Forge($this->db)))->up();
+        $id = $this->booking(new DateTimeImmutable('+4 days noon'), 1, 'approved');
+        $original = ['booking_version' => MeetingModel::formVersion($this->bookings->find($id))];
+        $url = 'https://zoom.us/my/nama-ruangan';
+        $this->action('updateManualZoomJoin', $id, $original + ['zoom_join_url' => $url]);
+        $manual = $this->bookings->find($id);
+        $this->assertSame($url, $manual['zoom_join_url']);
+        $this->assertNull($manual['zoom_meeting_id']);
+
+        $zoom = $this->createMock(ZoomLibrary::class);
+        $zoom->method('isEnabled')->willReturn(true);
+        $zoom->expects($this->once())->method('createMeetingOutcome')->willReturn(['status' => 'created', 'meeting' => [
+            'id' => '12345678901', 'join_url' => 'https://zoom.us/j/12345678901', 'start_url' => 'https://zoom.us/s/12345678901',
+        ]]);
+        $this->action('sendZoom', $id, $original, $zoom);
+        $this->assertSame($manual, $this->bookings->find($id));
+        $this->action('sendZoom', $id, ['booking_version' => MeetingModel::formVersion($manual)], $zoom);
+        $managed = $this->bookings->find($id);
+        $this->assertSame('12345678901', $managed['zoom_meeting_id']);
+        $this->assertSame('https://zoom.us/j/12345678901', $managed['zoom_join_url']);
+        $this->assertNotSame($manual['start_token'], $managed['start_token']);
+    }
+
     public function testZoomRejectsStaleAdminBeforeProviderAndRetainsOrphanIfRevokedDuringCreation(): void
     {
         (new CreateZoomOperations(new Forge($this->db)))->up();

@@ -24,8 +24,8 @@ class MenaraSync extends BaseCommand
     {
         $snapshot = array_key_exists('snapshot', $params);
         $skipHistory = array_key_exists('skip-history', $params);
-        if ($skipHistory && (!$snapshot || isset($params['snapshot']) || isset($params['skip-history']))) {
-            CLI::error('Gunakan --snapshot --skip-history tanpa nilai hanya untuk pemulihan.');
+        if (($skipHistory && !$snapshot) || !$this->validFlags($params)) {
+            CLI::error('Gunakan ' . $this->usage . ' tanpa nilai. --skip-history hanya untuk pemulihan.');
             return EXIT_ERROR;
         }
         try {
@@ -42,5 +42,20 @@ class MenaraSync extends BaseCommand
             ? 'Pemulihan tanpa riwayat selesai. Periksa akun yang hilang dengan admin Menara sebelum mengaktifkan otomatisasi.'
             : 'Sinkronisasi Menara selesai. Periksa konflik di Pengaturan SSO.');
         return EXIT_SUCCESS;
+    }
+
+    private function validFlags(array $params): bool
+    {
+        $expected = [$this->name];
+        foreach ($params as $name => $value) {
+            if ($value !== null || !isset($this->options['--' . $name])) {
+                return false;
+            }
+            $expected[] = '--' . $name;
+        }
+
+        // Spark strips leading dashes and collapses repeated options.
+        $args = array_slice($_SERVER['argv'] ?? [], 1);
+        return !in_array($this->name, $args, true) || $args === $expected;
     }
 }
