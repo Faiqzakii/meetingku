@@ -22,7 +22,7 @@ final class SafeDebugToolbar extends DebugToolbar
 
         // CI's toolbar writes GET, POST, Location and the entire session to disk, even on redirects.
         if (isset($_SESSION['sso_transaction']) || isset($_SESSION['sso_id_token']) || isset($_SESSION['menara_selection'])
-            || $request->getPost('password') !== null) {
+            || isset($_SESSION['menara_links']) || $request->getPost('password') !== null) {
             return;
         }
 

@@ -4,6 +4,7 @@ use App\Libraries\AccountsOidc;
 use App\Libraries\MenaraDirectory;
 use App\Libraries\SsoSettings;
 use App\Models\PegawaiModel;
+use CodeIgniter\Debug\Toolbar;
 use CodeIgniter\HTTP\CURLRequest;
 use CodeIgniter\Security\Exceptions\SecurityException;
 use CodeIgniter\Test\CIUnitTestCase;
@@ -342,6 +343,27 @@ final class SsoSettingsTest extends CIUnitTestCase
             $this->assertNull((new PegawaiModel($this->db))->find(4)['menara_id']);
             $this->assertSame('m-2', (new PegawaiModel($this->db))->find(2)['menara_id']);
         }
+    }
+
+    public function testDebugHistorySkipsLaterPagesWhileSettingsLinkReviewIsLive(): void
+    {
+        $this->db->query('CREATE TABLE ruangan (id INTEGER PRIMARY KEY, nama_ruangan TEXT, tipe TEXT, is_active INTEGER)');
+        // FeatureTestTrait keeps POST data across GETs; a designation POST would trigger the separate password guard.
+        $this->db->table('sso_settings')->where('id', 1)->update(['emergency_pegawai_id' => 1]);
+        $this->snapshot();
+        $this->linkForm();
+        $this->assertNotNull(session()->getTempdata('menara_links'));
+
+        $toolbar = $this->createMock(Toolbar::class);
+        $toolbar->expects($this->never())->method('prepare');
+        Services::injectMock('toolbar', $toolbar);
+        $this->withSession()->get('ruangan')->assertStatus(200);
+
+        $ordinary = $this->createMock(Toolbar::class);
+        $ordinary->expects($this->once())->method('prepare');
+        Services::injectMock('toolbar', $ordinary);
+        $this->withSession($this->admin)->get('ruangan')->assertStatus(200);
+        $this->assertNull(session()->getTempdata('menara_links'));
     }
 
     public function testSettingsLinkRejectsOldOrChangedReviewAndPreservesConfirmedAdminHold(): void
