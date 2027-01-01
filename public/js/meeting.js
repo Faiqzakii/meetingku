@@ -79,6 +79,17 @@ function initMeetings() {
     });
     const create = byId('createMeetingModal');
     if (create) {
+        create.addEventListener('close', () => {
+            // Form reset would restore the server-rendered retry, not a fresh booking.
+            const fields = booking.elements;
+            fields.nama_keg.value = fields.jumlah_peserta.value = fields.fasilitas_lainnya.value = '';
+            fields.ruangan_id.value = roomFilter.elements.room.value;
+            fields.tanggal_mulai.value = calendar?.dataset.selected ?? create.dataset.today;
+            fields.jam_mulai.selectedIndex = fields.durasi.selectedIndex = 0;
+            booking.querySelectorAll('input[type="checkbox"]').forEach(input => input.checked = false);
+            booking.querySelector('[role="alert"]')?.remove();
+            refreshBooking();
+        });
         const openCreate = () => {
             if (calendar) booking.elements.tanggal_mulai.value = calendar.dataset.selected;
             refreshBooking();

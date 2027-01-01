@@ -32,7 +32,7 @@
     </div>
 <?php endif; ?>
 <?php if ($canCreate): ?>
-    <dialog id="createMeetingModal" class="meeting-dialog" aria-labelledby="createHeading">
+    <dialog id="createMeetingModal" class="meeting-dialog" aria-labelledby="createHeading" data-today="<?= date('Y-m-d') ?>">
         <header class="meeting-heading">
             <h2 id="createHeading">Buat meeting</h2>
             <button type="button" class="btn btn-ghost btn-icon" data-dismiss aria-label="Tutup">&times;</button>

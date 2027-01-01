@@ -64,7 +64,9 @@ final class MeetingNotice
         foreach ($fields as $field) {
             $values[] = isset($meeting[$field]) ? (string) $meeting[$field] : null;
         }
-        $facilities = self::facilities($meeting['fasilitas'] ?? null);
+        // Queued revisions predate list-only display and include string values from JSON objects.
+        $decoded = json_decode($meeting['fasilitas'] ?? '[]', true);
+        $facilities = is_array($decoded) ? array_filter($decoded, 'is_string') : [];
         sort($facilities, SORT_STRING);
         $values[] = $facilities;
 

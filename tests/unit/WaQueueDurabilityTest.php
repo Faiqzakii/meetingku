@@ -583,6 +583,47 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $this->assertSame('cancelled', $this->queue->find($invalid)['status']);
     }
 
+    public function testWorkerPreservesLegacyFacilityRevisionsOnlyForUnchangedBookings(): void
+    {
+        $this->migration->up();
+        $id = $this->agendaMeeting('Rapat', date('Y-m-d', strtotime('tomorrow')));
+        $this->queueDb->table('meeting')->where('id', $id)->update([
+            'pegawai_id' => 1, 'fasilitas' => '{"extra":"Snack","ignored":["nested"],"0":"Microphone"}',
+        ]);
+        $booking = (new MeetingModel($this->queueDb))->find($id);
+        // Before the upgrade, object keys were ignored and only string values were sorted.
+        $legacy = ['fasilitas' => '["Microphone","Snack"]'] + $booking;
+        $edit = [
+            'meta_meeting_id' => $id, 'meta_kind' => 'edit_meeting',
+            'meta_revision' => MeetingNotice::revision($legacy, 'edit_meeting'),
+        ];
+        $approval = [
+            'meta_meeting_id' => $id, 'meta_kind' => 'meeting_approved', 'meta_pegawai_id' => 1,
+            'to_number' => '628123456', 'meta_revision' => MeetingNotice::revision($legacy, 'meeting_approved'),
+        ];
+        $http = $this->createMock(CURLRequest::class);
+        $http->expects($this->exactly(2))->method('request')->willReturn(
+            $this->response(200, ['code' => 'SUCCESS', 'results' => ['message_id' => 'delivered']]),
+        );
+        Services::injectMock('curlrequest', $http);
+
+        $currentEdit = $this->insert($edit);
+        $currentApproval = $this->insert($approval);
+        $this->processBatch(2);
+        $this->assertSame('sent', $this->queue->find($currentEdit)['status']);
+        $this->assertSame('sent', $this->queue->find($currentApproval)['status']);
+
+        $staleEdit = $this->insert($edit);
+        $this->peerDb->table('meeting')->where('id', $id)->update(['fasilitas' => '{"extra":"Snack"}']);
+        $this->processBatch(1);
+        $this->assertSame('cancelled', $this->queue->find($staleEdit)['status']);
+
+        $staleApproval = $this->insert($approval);
+        $this->peerDb->table('meeting')->where('id', $id)->update(['nama_keg' => 'Revisi', 'fasilitas' => $booking['fasilitas']]);
+        $this->processBatch(1);
+        $this->assertSame('cancelled', $this->queue->find($staleApproval)['status']);
+    }
+
     public function testWorkerSuppressesLegacyStatusOnlyEditsButDeliversTheCurrentApprovalAndChanges(): void
     {
         $this->migration->up();
