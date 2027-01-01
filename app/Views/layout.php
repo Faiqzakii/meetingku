@@ -1029,8 +1029,13 @@
     channel.onmessage = ({ origin, data }) => {
         if (origin !== location.origin || typeof data !== 'string' || !/^[a-f0-9]{64}$/.test(data)) return;
         for (const field of document.getElementsByName(csrf.name)) {
-            if (field.type === 'hidden' && field.form?.method === 'post' && new URL(field.form.action).origin === location.origin) {
-                field.value = data;
+            const form = field.form;
+            if (field.type !== 'hidden' || form?.method !== 'post') continue;
+            const action = form.getAttribute('action') || document.URL;
+            try {
+                if (new URL(action, document.baseURI).origin === location.origin) field.value = data;
+            } catch {
+                continue;
             }
         }
     };
