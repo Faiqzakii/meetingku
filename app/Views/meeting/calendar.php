@@ -28,6 +28,11 @@
             <a href="<?= esc($nav('+1'), 'attr') ?>" aria-label="Periode berikutnya"><span aria-hidden="true"></span></a>
         </div>
         <a class="btn btn-secondary calendar-today" href="<?= esc($nav('today'), 'attr') ?>">Hari ini</a>
+        <select class="input view-mode" name="view" form="roomFilter" aria-label="Tampilan kalender">
+            <?php foreach (['dayGridMonth' => 'Bulan', 'timeGridWeek' => 'Minggu', 'timeGridDay' => 'Hari'] as $value => $text): ?>
+                <option value="<?= $value ?>"<?= $value === $calendarView ? ' selected' : '' ?>><?= $text ?></option>
+            <?php endforeach; ?>
+        </select>
     </div>
     <?php require __DIR__ . '/toolbar.php'; ?>
     <div class="calendar-board card<?= $month ? '' : ' time-board' ?>" aria-label="Kalender meeting">
@@ -86,14 +91,6 @@
             <span class="status-mark badge-pending">Menunggu</span>
             <span class="status-mark badge-rejected">Ditolak</span>
         </div>
-        <a class="btn btn-secondary calendar-today" href="<?= esc($nav('today'), 'attr') ?>">Hari ini</a>
-        <label class="view-mode"><span class="visually-hidden">Tampilan kalender</span>
-            <select class="input" name="view" form="roomFilter">
-                <?php foreach (['dayGridMonth' => 'Bulan', 'timeGridWeek' => 'Minggu', 'timeGridDay' => 'Hari'] as $value => $text): ?>
-                    <option value="<?= $value ?>"<?= $value === $calendarView ? ' selected' : '' ?>><?= $text ?></option>
-                <?php endforeach; ?>
-            </select>
-        </label>
         <span class="time-zone">Waktu Indonesia Tengah (WITA)</span>
     </div>
 </div>
