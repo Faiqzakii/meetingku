@@ -31,10 +31,13 @@
                             <span class="badge-status status-mark badge-<?= esc($row['status'], 'attr') ?>"><?= esc($statusLabels[$row['status']] ?? $row['status']) ?></span>
                         </td>
                         <td>
-                            <div class="table-buttons">
-                                <button type="button" data-detail="<?= $index + $offset ?>" aria-haspopup="dialog" aria-label="Detail <?= esc($row['nama_keg'], 'attr') ?>">Detail</button>
+                            <div class="row-actions-compact">
+                                <button type="button" class="btn btn-row btn-row-detail" data-detail="<?= $index + $offset ?>" aria-haspopup="dialog" aria-label="Detail <?= esc($row['nama_keg'], 'attr') ?>">Detail</button>
                                 <?php if (!empty($row['zoom_join_url'])): ?>
-                                    <button type="button" data-copy="<?= esc($row['zoom_join_url'], 'attr') ?>">Salin Zoom</button>
+                                    <button type="button" class="btn btn-row btn-row-copy" data-copy="<?= esc($row['zoom_join_url'], 'attr') ?>" aria-label="Salin tautan Zoom <?= esc($row['nama_keg'], 'attr') ?>">
+                                        <svg class="copy-icon" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                                        <span>Salin Zoom</span>
+                                    </button>
                                 <?php endif; ?>
                             </div>
                         </td>

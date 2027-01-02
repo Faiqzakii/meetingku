@@ -128,7 +128,7 @@ class RuanganModel extends Model
     {
         $nextDate = (new DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d');
         $builder = $this->db->table('meeting')
-            ->select('meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status')
+            ->select('meeting.id, meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status, meeting.ruangan_id')
             ->where('meeting.ruangan_id', $ruanganId)
             ->where('meeting.waktu_mulai <', $nextDate . ' 00:00:00')
             ->where('meeting.waktu_selesai >', $date . ' 00:00:00')

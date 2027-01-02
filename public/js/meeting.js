@@ -11,8 +11,55 @@ function initMeetings() {
         history.replaceState(null, '', url);
     }
     const booking = document.querySelector('.booking-form');
+    const meetingPayload = data ? JSON.parse(data.textContent) : null;
     const formatDate = new Intl.DateTimeFormat('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
     const formatTime = date => date.toISOString().slice(11, 16).replace(':', '.');
+
+    function updateConflictWarning(roomId, online, start, end) {
+        const box = byId('bookingConflictWarning');
+        if (!box) return;
+        const events = meetingPayload?.events ?? [];
+        if (online || !roomId || !events.length) {
+            box.hidden = true;
+            box.replaceChildren();
+            return;
+        }
+        const editMatch = location.pathname.match(/\/meeting\/edit\/(\d+)/);
+        const editingId = editMatch ? editMatch[1] : null;
+        const startMs = start.getTime();
+        const endMs = end.getTime();
+        const conflicts = events.filter(ev => {
+            const props = ev.extendedProps ?? {};
+            if (editingId && String(ev.id) === editingId) return false;
+            if (props.status === 'rejected' || props.status === 'cancelled') return false;
+            if (String(props.ruangan_id) !== String(roomId)) return false;
+            const evStart = new Date(ev.start + 'Z').getTime();
+            const evEnd = new Date(ev.end + 'Z').getTime();
+            return evStart < endMs && evEnd > startMs;
+        });
+        if (!conflicts.length) {
+            box.hidden = true;
+            box.replaceChildren();
+            return;
+        }
+        const first = conflicts[0];
+        const firstStart = formatTime(new Date(first.start + 'Z'));
+        const firstEnd = formatTime(new Date(first.end + 'Z'));
+        const icon = document.createElement('i');
+        icon.className = 'fas fa-triangle-exclamation';
+        icon.setAttribute('aria-hidden', 'true');
+        const body = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = 'Peringatan jadwal berbenturan';
+        const text = document.createTextNode(
+            ` — Ruangan sudah dipesan untuk "${first.title}" (${firstStart} – ${firstEnd} WITA)`
+            + (conflicts.length > 1 ? ` dan ${conflicts.length - 1} meeting lain` : '')
+            + '. Anda tetap dapat menyimpan pengajuan ini untuk ditinjau admin.'
+        );
+        body.append(strong, text);
+        box.replaceChildren(icon, body);
+        box.hidden = false;
+    }
 
     function refreshBooking() {
         const fields = booking.elements;
@@ -34,6 +81,7 @@ function initMeetings() {
         fields.durasi.setCustomValidity('');
         if (Number.isNaN(start.getTime())) {
             summary.textContent = 'Pilih tanggal dan jam mulai.';
+            updateConflictWarning(null, online, start, start);
             return;
         }
         const end = new Date(start);
@@ -49,6 +97,7 @@ function initMeetings() {
         summary.classList.toggle('booking-error', invalid);
         const nextDay = start.getUTCDate() === end.getUTCDate() ? '' : formatDate.format(end) + ' ';
         summary.textContent = invalid ? error : `${formatDate.format(start)} · ${formatTime(start)} – ${nextDay}${formatTime(end)} WITA`;
+        updateConflictWarning(invalid ? null : fields.ruangan_id.value, online, start, end);
     }
 
     if (booking) {
@@ -74,7 +123,7 @@ function initMeetings() {
     });
     if (!data) return;
 
-    const { events, approvedMeeting, admin, base, retryCreate } = JSON.parse(data.textContent);
+    const { events, approvedMeeting, admin, base, retryCreate } = meetingPayload;
     const calendar = document.querySelector('[data-calendar]');
     const labels = { approved: 'Disetujui', pending: 'Menunggu', rejected: 'Ditolak', cancelled: 'Dibatalkan' };
     if (calendar) renderCalendar(calendar, events, labels);

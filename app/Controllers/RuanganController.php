@@ -158,15 +158,40 @@ class RuanganController extends Controller
         }
 
         $loggedIn = (bool) session()->get('logged_in');
+        $isAdmin = $loggedIn && $this->isAdmin();
         if ($loggedIn) {
             $this->response->setHeader('Cache-Control', 'private, no-store');
         }
 
+        $meetings = $this->ruanganModel->getMeetings($roomId, $date, $loggedIn);
+        $events = array_map(static function (array $meeting) use ($ruangan, $loggedIn): array {
+            return [
+                'id' => $meeting['id'],
+                'title' => $meeting['nama_keg'],
+                'start' => str_replace(' ', 'T', $meeting['waktu_mulai']),
+                'end' => str_replace(' ', 'T', $meeting['waktu_selesai']),
+                'extendedProps' => [
+                    'ruangan' => $ruangan['nama_ruangan'],
+                    'ruangan_id' => (int) $ruangan['id'],
+                    'tipe' => $ruangan['tipe'],
+                    'status' => $meeting['status'],
+                    'pegawai' => $loggedIn ? ($meeting['nama_pegawai'] ?? null) : null,
+                    'jumlah_peserta' => null,
+                    'fasilitas' => '',
+                    'canManage' => false,
+                ],
+            ];
+        }, $meetings);
+
         return view('ruangan/meetings', [
-            'meetings' => $this->ruanganModel->getMeetings($roomId, $date, $loggedIn),
+            'meetings' => $meetings,
             'ruangan' => $ruangan,
             'date' => $date,
             'loggedIn' => $loggedIn,
+            'isAdmin' => $isAdmin,
+            'events' => $events,
+            'approvedMeeting' => null,
+            'actionResult' => null,
         ]);
     }
 }

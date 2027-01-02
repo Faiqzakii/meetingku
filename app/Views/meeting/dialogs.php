@@ -105,7 +105,7 @@
     <?php if (session()->get('logged_in')): ?>
         <form id="meetingAction" method="post" hidden>
             <?= csrf_field() ?>
-            <input type="hidden" name="action_token" value="<?= esc($actionToken, 'attr') ?>">
+            <input type="hidden" name="action_token" value="<?= esc($actionToken ?? '', 'attr') ?>">
             <?php if (isset($calendarDate)): ?>
                 <input type="hidden" name="calendar_day" value="<?= esc($calendarDate, 'attr') ?>">
             <?php endif; ?>

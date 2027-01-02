@@ -362,6 +362,22 @@
         .drawer-link:active { background: var(--button-neutral-active); }
         .drawer-link.is-active { background: var(--primary-soft); color: var(--primary-dark); }
         .drawer-divider { height: 1px; background: var(--border); margin: 8px 4px; }
+        .drawer-footer {
+            margin-top: auto;
+            padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+            border-top: 1px solid var(--border);
+            background: var(--canvas-soft);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .drawer-user { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .drawer-user strong { display: block; font-size: .875rem; color: var(--ink); line-height: 1.25; overflow-wrap: anywhere; }
+        .drawer-user span { display: block; font-size: .75rem; color: var(--body); }
+        .drawer-logout { width: 100%; justify-content: center; color: var(--danger); border-color: #f0c4be; }
+        @media (hover: hover) and (pointer: fine) {
+            .drawer-logout:hover { background: var(--danger-soft); color: var(--danger-ink); }
+        }
 
         /* ================= LAYOUT ================= */
         .page {
@@ -1000,6 +1016,21 @@
                 </a>
             <?php endif; ?>
         </nav>
+        <div class="drawer-footer">
+            <div class="drawer-user">
+                <span class="user-avatar" style="width:38px;height:38px;font-size:.78rem;"><?= esc(user_initials($userName)) ?></span>
+                <div style="min-width:0;">
+                    <strong><?= esc($userName) ?></strong>
+                    <span><?= $isAdmin ? 'Admin' : 'Pengguna' ?></span>
+                </div>
+            </div>
+            <form method="post" action="<?= site_url('logout') ?>">
+                <?= csrf_field() ?>
+                <button type="submit" class="btn btn-secondary drawer-logout">
+                    <i class="fas fa-sign-out-alt" aria-hidden="true"></i> Keluar
+                </button>
+            </form>
+        </div>
     </div>
 </div>
 <?php endif; ?>
@@ -1512,6 +1543,7 @@
         backdrop.setAttribute('role', 'alertdialog');
         backdrop.setAttribute('aria-modal', 'true');
         backdrop.setAttribute('aria-labelledby', 'centerAlertTitle');
+        var describedBy = [];
 
         var alert = document.createElement('div');
         alert.className = 'center-alert' + (type === 'error' ? ' is-error' : '');
@@ -1519,7 +1551,7 @@
         var icon = type === 'error' ? 'circle-exclamation' : 'triangle-exclamation';
         var listHtml = '';
         if (items && items.length) {
-            listHtml = '<ul class="center-alert-list">';
+            listHtml = '<ul class="center-alert-list" id="centerAlertList">';
             for (var i = 0; i < items.length; i++) {
                 var li = document.createElement('li');
                 li.textContent = items[i];
@@ -1531,20 +1563,25 @@
         // body is plain text; escape it via textContent then read innerHTML
         var bodyEl = document.createElement('p');
         bodyEl.className = 'center-alert-body';
+        bodyEl.id = 'centerAlertBody';
         bodyEl.textContent = body;
 
-        var titleEl = document.createElement('h5');
+        var titleEl = document.createElement('h2');
         titleEl.className = 'center-alert-title';
         titleEl.id = 'centerAlertTitle';
         titleEl.innerHTML = '<i class="fas fa-' + icon + '" aria-hidden="true"></i><span></span>';
         titleEl.querySelector('span').textContent = title;
 
         alert.appendChild(titleEl);
-        if (body) alert.appendChild(bodyEl);
+        if (body) { alert.appendChild(bodyEl); describedBy.push('centerAlertBody'); }
         if (listHtml) {
             var listWrap = document.createElement('div');
             listWrap.innerHTML = listHtml;
             alert.appendChild(listWrap.firstChild);
+            describedBy.push('centerAlertList');
+        }
+        if (describedBy.length) {
+            backdrop.setAttribute('aria-describedby', describedBy.join(' '));
         }
 
         var actions = document.createElement('div');

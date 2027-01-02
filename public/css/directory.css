@@ -167,3 +167,201 @@ body:has(.directory-dialog[open]) { overflow: hidden; }
     .directory-filters .field { max-width: none; }
     .directory-dialog .form-grid { gap: 16px; }
 }
+
+/* Split Picker (Opsi C) — Tambah dari Menara */
+.directory-dialog.menara-opt-c {
+    width: min(820px, 100% - 32px);
+    border-radius: var(--radius-lg);
+}
+.menara-opt-c .modal-header {
+    padding: 18px 24px !important;
+    border-bottom: 1px solid var(--border);
+}
+.menara-opt-c .search-bar-wrap {
+    padding: 16px 24px;
+    border-bottom: 1px solid var(--border);
+    background: #f9fafa;
+}
+.menara-opt-c .search-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+}
+.menara-opt-c .search-row .field { flex: 1 1 auto; min-width: 0; }
+.menara-opt-c .search-row .btn { min-height: 46px; padding-inline: 18px; flex-shrink: 0; }
+.menara-opt-c .search-count {
+    font-size: .8125rem;
+    font-weight: 600;
+    color: var(--body);
+    padding-bottom: 12px;
+    white-space: nowrap;
+}
+.menara-opt-c .menara-alert { margin: 10px 0 0; font-size: .875rem; }
+.menara-opt-c .menara-empty {
+    padding: 36px 24px;
+    text-align: center;
+    color: var(--body);
+    font-size: .9rem;
+}
+.menara-opt-c .menara-empty p { margin: 0; }
+.menara-opt-c .split-grid {
+    display: grid;
+    grid-template-columns: 1.05fr .95fr;
+    min-height: 320px;
+}
+.menara-opt-c .master-list {
+    padding: 16px 20px;
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: min(55dvh, 420px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--surface);
+}
+.menara-opt-c .master-item {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    text-align: left;
+    cursor: pointer;
+    transition: background-color .15s, border-color .15s;
+}
+@media (hover: hover) and (pointer: fine) {
+    .menara-opt-c .master-item:hover:not(.is-selected) { background: var(--canvas-soft); border-color: var(--border-strong); }
+}
+.menara-opt-c .master-item.is-selected {
+    border-color: var(--button-primary);
+    background: var(--primary-soft);
+    box-shadow: inset 3px 0 0 var(--button-primary);
+}
+.menara-opt-c .master-item.is-muted { background: #f9fafa; opacity: .88; }
+.menara-opt-c .master-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.menara-opt-c .master-name {
+    font-family: var(--font-display);
+    font-size: .9375rem;
+    font-weight: 700;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+.menara-opt-c .master-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: .8125rem;
+    color: var(--body);
+    font-variant-numeric: tabular-nums;
+}
+.menara-opt-c .action-tag { font-size: .75rem; font-weight: 700; color: var(--primary-dark); white-space: nowrap; }
+.menara-opt-c .action-tag.is-muted { color: var(--body); font-weight: 600; }
+.menara-opt-c .pill-mini {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    font-size: .75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.menara-opt-c .pill-active { background: var(--success-soft); color: var(--success-ink); }
+.menara-opt-c .pill-cuti { background: var(--warning-soft); color: var(--warning-ink); }
+.menara-opt-c .pill-danger { background: var(--danger-soft); color: var(--danger-ink); }
+.menara-opt-c .pill-muted { background: var(--canvas-soft); color: var(--body); }
+.menara-opt-c .detail-pane {
+    padding: 20px 24px;
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+}
+.menara-opt-c .detail-pane-panel {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 16px;
+    flex: 1;
+}
+.menara-opt-c .detail-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+.menara-opt-c .detail-name {
+    font-family: var(--font-display);
+    font-size: 1.125rem;
+    font-weight: 800;
+    color: var(--ink);
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+.menara-opt-c .detail-dl {
+    margin: 14px 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.menara-opt-c .detail-dl dt { font-size: .75rem; color: var(--body); margin-bottom: 2px; }
+.menara-opt-c .detail-dl dd {
+    margin: 0;
+    font-size: .875rem;
+    font-weight: 600;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.menara-opt-c .detail-boundary {
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    background: var(--canvas);
+    border: 1px solid var(--border);
+    font-size: .8125rem;
+    line-height: 1.45;
+    color: var(--body);
+}
+.menara-opt-c .detail-boundary.is-warning {
+    background: var(--warning-soft);
+    border-color: #f0d08a;
+    color: var(--warning-ink);
+}
+.menara-opt-c .detail-boundary strong { color: var(--ink); display: block; margin-bottom: 2px; }
+.menara-opt-c .detail-boundary.is-warning strong { color: var(--warning-ink); }
+.menara-opt-c .detail-cta { width: 100%; min-height: 44px; }
+.menara-opt-c .modal-footer {
+    padding: 14px 24px !important;
+    border-top: 1px solid var(--border);
+    background: #f9fafa;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+.menara-opt-c .stale-hint { font-size: .75rem; color: var(--body); font-variant-numeric: tabular-nums; }
+.menara-opt-c .stale-hint a {
+    color: var(--primary-dark);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    min-height: 0;
+}
+.menara-opt-c .modal-footer .btn { min-width: auto; min-height: 44px; }
+@media (max-width: 720px) {
+    .menara-opt-c .search-bar-wrap,
+    .menara-opt-c .detail-pane,
+    .menara-opt-c .modal-footer { padding-inline: 16px !important; }
+    .menara-opt-c .search-row { flex-wrap: wrap; }
+    .menara-opt-c .search-count { padding-bottom: 0; width: 100%; }
+    .menara-opt-c .split-grid { grid-template-columns: 1fr; }
+    .menara-opt-c .master-list { border-right: 0; border-bottom: 1px solid var(--border); max-height: 220px; padding-inline: 16px; }
+}

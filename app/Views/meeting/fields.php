@@ -83,6 +83,7 @@
         </div>
     </div>
     <output id="bookingSummary" aria-live="polite"></output>
+    <div id="bookingConflictWarning" class="booking-warning" role="status" aria-live="polite" hidden></div>
     <fieldset id="fasilitas_container">
         <legend>Fasilitas rapat</legend>
         <div class="check-grid">

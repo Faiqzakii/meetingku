@@ -55,7 +55,7 @@
 
     <section class="card card-section">
         <h2>Login Accounts <?= $enabled ? 'aktif' : 'nonaktif' ?></h2>
-        <p class="page-subtitle">Saat SSO aktif, hanya admin darurat yang dapat masuk dengan kata sandi MeetingKU. Perubahan metode login dapat mengakhiri sesi Anda.</p>
+        <p class="page-subtitle">Saat SSO aktif, hanya admin darurat yang dapat masuk dengan kata sandi MeetingKu. Perubahan metode login dapat mengakhiri sesi Anda.</p>
         <?php if ($requirements !== []): ?>
             <ul class="page-subtitle">
                 <?php foreach ($requirements as $requirement): ?><li><?= esc($requirement) ?></li><?php endforeach; ?>
@@ -168,7 +168,7 @@
         <?php if ($conflicts): ?>
             <div class="table-scroll" tabindex="0" role="region" aria-labelledby="reviewTitle">
                 <table class="table-modern">
-                    <thead><tr><th scope="col">MeetingKU</th><th scope="col">Menara</th><th scope="col">Masalah</th><th scope="col">Tindakan</th></tr></thead>
+                    <thead><tr><th scope="col">MeetingKu</th><th scope="col">Menara</th><th scope="col">Masalah</th><th scope="col">Tindakan</th></tr></thead>
                     <tbody>
                     <?php foreach ($conflicts as $conflict): ?>
                         <tr>
@@ -213,7 +213,7 @@
                     ?>
                     <details>
                         <summary>Ganti ID Menara: <?= esc($employee['nama']) ?> (<?= esc($employee['username']) ?>)</summary>
-                        <p>MeetingKU #<?= $id ?> · <?= esc($employee['nama']) ?> · NIP <?= esc($employee['nip']) ?> · <?= $employee['is_active'] ? 'Aktif' : 'Nonaktif' ?> ·
+                        <p>MeetingKu #<?= $id ?> · <?= esc($employee['nama']) ?> · NIP <?= esc($employee['nip']) ?> · <?= $employee['is_active'] ? 'Aktif' : 'Nonaktif' ?> ·
                             <?= $localRole($employee) ?><?= $employee['sso_only'] ? ' · Khusus SSO' : '' ?></p>
                         <p>ID lama: <strong><?= esc($old['menara_id']) ?></strong> · <?= esc($old['nama'] ?? 'Tanpa nama') ?> · NIP <?= esc($old['nip']) ?> · <?= $old['deleted'] ? 'Terhapus' : esc($old['status']) ?></p>
                         <p>ID baru: <strong><?= esc($new['menara_id']) ?></strong> · <?= esc($new['nama'] ?? 'Tanpa nama') ?> · NIP <?= esc($new['nip']) ?> · <?= esc($new['status']) ?></p>
@@ -236,7 +236,7 @@
         </div>
         <div class="table-scroll" tabindex="0" role="region" aria-labelledby="akses">
             <table class="table-modern">
-                <thead><tr><th scope="col">MeetingKU</th><th scope="col">Status lokal</th><th scope="col">Menara</th><th scope="col">Tindakan</th></tr></thead>
+                <thead><tr><th scope="col">MeetingKu</th><th scope="col">Status lokal</th><th scope="col">Menara</th><th scope="col">Tindakan</th></tr></thead>
                 <tbody>
                 <?php foreach ($employees as $employee): ?>
                     <?php $id = (int) $employee['id']; ?>

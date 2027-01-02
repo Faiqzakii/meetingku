@@ -778,6 +778,7 @@ class MeetingController extends Controller
         $showDetails = $canManage || array_key_exists('nama_pegawai', $meeting);
         $props = [
             'ruangan' => $meeting['nama_ruangan'],
+            'ruangan_id' => isset($meeting['ruangan_id']) ? (int) $meeting['ruangan_id'] : null,
             'tipe' => $meeting['tipe'],
             'status' => $meeting['status'],
             'pegawai' => $meeting['nama_pegawai'] ?? null,
@@ -927,14 +928,34 @@ class MeetingController extends Controller
         $data['handoverMode'] = $this->request->getGet('handover') === '1';
         $handover = $this->meetingModel->handoverCandidates(date('Y-m-d H:i:s'), $this->accountAccess->settings());
         $data['handoverCandidates'] = $data['handoverMode'] ? $this->paginate($handover, 'handover') : [];
-        $data['handoverCount'] = $data['handoverMode'] ? service('pager')->getTotal('handover') : $handover->countAllResults();
+        $data['handoverCount'] = $data['handoverMode'] ? service('pager')->getTotal('handover') : $handover->countAllResults(false);
+        $handoverIdRows = $data['handoverMode']
+            ? $data['handoverCandidates']
+            : ($data['handoverCount'] > 0 ? $handover->get()->getResultArray() : []);
+        $data['handoverIds'] = [];
+        foreach ($handoverIdRows as $candidate) {
+            $data['handoverIds'][(int) $candidate['id']] = true;
+        }
+        $data['pendingMeetings'] = (!$data['handoverMode'] && $status !== 'pending')
+            ? $this->meetingModel->pendingTriageList(10)->get()->getResultArray()
+            : [];
         $data['pageTitle'] = 'Semua kegiatan';
         $data['isAdmin'] = true;
         $filters = array_intersect_key($data['filters'], $this->request->getGet()) + $this->pageNumbers(['page']);
         if ($data['handoverMode']) {
             $filters += ['handover' => '1'] + $this->pageNumbers(['page_handover']);
         }
-        $events = array_map(fn (array $row): array => $this->calendarEvent($row, null, true), $data['meetings']);
+        $events = [];
+        $data['meetingEventMap'] = [];
+        $data['pendingEventMap'] = [];
+        foreach ($data['meetings'] as $idx => $row) {
+            $data['meetingEventMap'][$idx] = count($events);
+            $events[] = $this->calendarEvent($row, null, true);
+        }
+        foreach ($data['pendingMeetings'] as $idx => $row) {
+            $data['pendingEventMap'][$idx] = count($events);
+            $events[] = $this->calendarEvent($row, null, true);
+        }
         $data += $this->meetingDialogs('all', $filters, $events);
         $data['pager'] = service('pager')->only(['page', 'start_date', 'end_date', 'status', 'q', 'range', 'handover', 'page_handover']);
         return view('meeting/all', $data);

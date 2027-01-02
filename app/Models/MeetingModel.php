@@ -214,9 +214,11 @@ class MeetingModel extends Model
     public function reportList(string $start, string $end, string $status, string $query): BaseBuilder
     {
         $builder = $this->withRoom()
+            ->join('pegawai', 'pegawai.id = meeting.pegawai_id', 'left')
             ->select('meeting.id, meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status, '
                 . 'meeting.pegawai_id, meeting.ruangan_id, meeting.updated_at, meeting.jumlah_peserta, meeting.fasilitas, '
-                . 'meeting.zoom_meeting_id, meeting.zoom_join_url, meeting.start_token, ruangan.nama_ruangan, ruangan.tipe')
+                . 'meeting.zoom_meeting_id, meeting.zoom_join_url, meeting.start_token, ruangan.nama_ruangan, ruangan.tipe, '
+                . 'pegawai.nama as nama_pegawai')
             ->where('meeting.waktu_mulai >=', $start)
             ->where('meeting.waktu_mulai <', $end)
             ->where('meeting.waktu_selesai <', $end);
@@ -228,10 +230,24 @@ class MeetingModel extends Model
             $builder->groupStart()
                 ->like('meeting.nama_keg', $query, 'both', null, true)
                 ->orLike('ruangan.nama_ruangan', $query, 'both', null, true)
+                ->orLike('pegawai.nama', $query, 'both', null, true)
                 ->groupEnd();
         }
 
         return $builder;
+    }
+
+    public function pendingTriageList(int $limit = 10): BaseBuilder
+    {
+        return $this->withRoom()
+            ->join('pegawai', 'pegawai.id = meeting.pegawai_id', 'left')
+            ->select('meeting.id, meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status, '
+                . 'meeting.pegawai_id, meeting.ruangan_id, meeting.updated_at, meeting.jumlah_peserta, meeting.fasilitas, '
+                . 'meeting.zoom_meeting_id, meeting.zoom_join_url, meeting.start_token, ruangan.nama_ruangan, ruangan.tipe, '
+                . 'pegawai.nama as nama_pegawai')
+            ->where('meeting.status', 'pending')
+            ->where('meeting.waktu_selesai >', date('Y-m-d H:i:s'))
+            ->limit($limit);
     }
 
     private function withRoom(): BaseBuilder

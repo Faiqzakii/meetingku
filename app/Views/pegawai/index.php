@@ -237,82 +237,175 @@
 </div>
 
 <?php if ($isAdmin): ?>
-<dialog class="directory-dialog" id="menaraDialog" aria-labelledby="menaraTitle" <?= isset($menaraSearch) ? 'data-reopen' : '' ?>>
+<dialog class="directory-dialog menara-opt-c" id="menaraDialog" aria-labelledby="menaraTitle" <?= isset($menaraSearch) ? 'data-reopen' : '' ?>>
     <div class="modal-header">
         <h2 class="modal-title" id="menaraTitle">Tambah dari Menara</h2>
         <button type="button" class="btn-close" data-directory-close aria-label="Tutup"></button>
     </div>
-    <div class="modal-body menara-search">
-        <p>Pencarian memakai salinan terakhir Menara. Sinkronisasi tidak menambah pengguna.</p>
-        <form method="post" action="<?= site_url('pegawai') ?>">
+    <div class="search-bar-wrap">
+        <form method="post" action="<?= site_url('pegawai') ?>" class="search-row">
             <?= csrf_field() ?>
             <div class="field">
-                <label class="field-label" for="menaraQuery">Nama atau NIP (3–100 karakter)</label>
-                <input type="text" class="input" name="q" id="menaraQuery" value="<?= esc($menaraSearch['query'] ?? '', 'attr') ?>"
-                       autocomplete="off" enterkeyhint="search" required minlength="3" maxlength="100" autofocus>
+                <label class="field-label" for="menaraQuery">Cari nama atau NIP</label>
+                <input type="search" class="input" name="q" id="menaraQuery" value="<?= esc($menaraSearch['query'] ?? '', 'attr') ?>"
+                       placeholder="Ketik minimal 3 karakter" autocomplete="off" enterkeyhint="search" required minlength="3" maxlength="100" autofocus>
             </div>
-            <button type="submit" class="btn btn-primary">Cari</button>
-        </form>
-        <?php if (isset($menaraSearch)): ?>
-        <div id="menaraResults">
-            <?php if ($menaraSearch['warning']): ?>
-                <p class="directory-warning" role="alert"><?= esc($menaraSearch['warning']) ?></p>
+            <button type="submit" class="btn btn-secondary">Cari</button>
+            <?php if (isset($menaraSearch) && !$menaraSearch['error'] && $menaraSearch['rows']): ?>
+                <span class="search-count" role="status">
+                    <?= $menaraSearch['more'] ? '20+ hasil' : count($menaraSearch['rows']) . ' hasil' ?>
+                </span>
             <?php endif; ?>
-            <?php if ($menaraSearch['error']): ?>
-                <p class="directory-error" role="alert"><?= esc($menaraSearch['error']) ?></p>
-            <?php elseif (!$menaraSearch['rows']): ?>
-                <p role="status">Tidak ada hasil. Coba nama atau NIP lain.</p>
-            <?php else: ?>
-                <p role="status"><?= $menaraSearch['more'] ? 'Hanya 20 hasil pertama. Perinci nama atau NIP untuk mempersempit pencarian.' : count($menaraSearch['rows']) . ' hasil' ?></p>
-                <ul aria-label="Hasil pencarian Menara">
-                    <?php foreach ($menaraSearch['rows'] as $row): ?>
+        </form>
+        <?php if (isset($menaraSearch) && $menaraSearch['warning']): ?>
+            <p class="directory-warning menara-alert" role="alert"><?= esc($menaraSearch['warning']) ?></p>
+        <?php endif; ?>
+        <?php if (isset($menaraSearch) && $menaraSearch['error']): ?>
+            <p class="directory-error menara-alert" role="alert"><?= esc($menaraSearch['error']) ?></p>
+        <?php endif; ?>
+    </div>
+    <div id="menaraResults">
+        <?php if (!isset($menaraSearch)): ?>
+            <div class="menara-empty">
+                <p>Masukkan nama atau NIP (3–100 karakter) untuk mencari pegawai pada salinan terakhir Menara.</p>
+            </div>
+        <?php elseif (!$menaraSearch['error'] && !$menaraSearch['rows']): ?>
+            <div class="menara-empty" role="status">
+                <p>Tidak ada hasil yang cocok. Coba nama atau NIP lain.</p>
+            </div>
+        <?php elseif (!$menaraSearch['error']): ?>
+            <?php
+                $selectedIndex = 0;
+                foreach ($menaraSearch['rows'] as $i => $candidate) {
+                    if (!empty($candidate['action'])) {
+                        $selectedIndex = $i;
+                        break;
+                    }
+                }
+            ?>
+            <div class="split-grid">
+                <div class="master-list" role="listbox" aria-label="Hasil pencarian Menara">
+                    <?php foreach ($menaraSearch['rows'] as $i => $row): ?>
                         <?php
                             $name = $row['nama'] ?: 'Nama tidak tersedia';
                             $nip = $row['nip'] ? '••••' . mb_substr($row['nip'], -4) : 'tidak tersedia';
+                            $statusText = $row['status'] ?: 'Tidak diketahui';
+                            $pillClass = match (strtoupper((string) $row['status'])) {
+                                'AKTIF' => 'pill-active',
+                                'CUTI' => 'pill-cuti',
+                                default => 'pill-muted',
+                            };
+                            if (bool_val($row['deleted'])) {
+                                $pillClass = 'pill-danger';
+                            }
                             $link = $row['action'] === 'link_menara';
+                            $isSelected = $i === $selectedIndex;
                         ?>
-                        <li>
-                            <strong><?= esc($name) ?></strong>
-                            <p>NIP <?= esc($nip) ?> · Unit <?= esc($row['unit_code'] ?? 'tidak diketahui') ?></p>
-                            <p>Status: <?= esc($row['status'] ?: 'Tidak diketahui') ?><?= bool_val($row['deleted']) ? ' · Terhapus' : '' ?></p>
-                            <?php if (!$row['action'] && $row['reason'] !== $menaraSearch['warning']): ?>
-                                <p class="directory-warning"><?= esc($row['reason']) ?></p>
-                            <?php elseif ($row['action']): ?>
-                                <details name="menaraSelection">
-                                    <summary><?= $link ? 'Pilih untuk menautkan' : 'Pilih untuk menambah' ?> <span class="visually-hidden"><?= esc($name) ?>, NIP <?= esc($nip) ?></span></summary>
-                                    <p>Periksa identitas Menara: <strong><?= esc($name) ?></strong>, NIP <?= esc($nip) ?>, unit <?= esc($row['unit_code'] ?? 'tidak diketahui') ?>, ID <?= esc($row['menara_id']) ?>.</p>
-                                    <?php if ($link): ?>
-                                        <?php $local = $row['local']; ?>
-                                        <p>Akun MeetingKu: <strong><?= esc($local['nama']) ?> (<?= esc($local['username']) ?>)</strong> · <?= bool_val($local['is_admin']) ? 'Admin' : 'Pegawai' ?><?= bool_val($local['admin_suspended']) ? ' (hak admin ditangguhkan)' : '' ?>.</p>
-                                        <p>Peran akun tetap. Status Menara juga akan menentukan akses saat login lokal.</p>
-                                    <?php else: ?>
-                                        <p>Akun baru berperan sebagai Pegawai dan hanya bisa masuk saat SSO aktif.</p>
-                                    <?php endif; ?>
-                                    <form method="post" action="<?= $settingsUrl ?>">
-                                        <?= csrf_field() ?>
-                                        <input type="hidden" name="action" value="<?= esc($row['action'], 'attr') ?>">
-                                        <input type="hidden" name="menara_id" value="<?= esc($row['menara_id'], 'attr') ?>">
-                                        <input type="hidden" name="revision" value="<?= esc($row['revision'], 'attr') ?>">
-                                        <?php if ($link): ?>
-                                            <input type="hidden" name="pegawai_id" value="<?= (int) $local['id'] ?>">
-                                        <?php endif; ?>
-                                        <input type="hidden" name="return_to" value="pegawai">
-                                        <button type="button" class="btn btn-secondary" data-directory-cancel>Batal</button>
-                                        <button type="submit" class="btn btn-primary"><?= $link ? 'Tautkan akun' : 'Tambah pegawai' ?></button>
-                                    </form>
-                                </details>
-                            <?php endif; ?>
-                        </li>
+                        <button type="button"
+                                class="master-item<?= $isSelected ? ' is-selected' : '' ?><?= !$row['action'] ? ' is-muted' : '' ?>"
+                                role="option"
+                                aria-selected="<?= $isSelected ? 'true' : 'false' ?>"
+                                data-menara-select="<?= $i ?>">
+                            <div class="master-item-top">
+                                <span class="master-name"><?= esc($name) ?></span>
+                                <span class="pill-mini <?= $pillClass ?>"><?= esc($statusText) ?></span>
+                            </div>
+                            <div class="master-sub">
+                                <span>NIP <?= esc($nip) ?> · Unit <?= esc($row['unit_code'] ?? '–') ?></span>
+                                <?php if (!$row['action']): ?>
+                                    <span class="action-tag is-muted">Tidak tersedia</span>
+                                <?php else: ?>
+                                    <span class="action-tag"><?= $link ? 'Tautkan →' : 'Tambah →' ?></span>
+                                <?php endif; ?>
+                            </div>
+                        </button>
                     <?php endforeach; ?>
-                </ul>
-            <?php endif; ?>
-        </div>
+                </div>
+                <div class="detail-pane">
+                    <?php foreach ($menaraSearch['rows'] as $i => $row): ?>
+                        <?php
+                            $name = $row['nama'] ?: 'Nama tidak tersedia';
+                            $nip = $row['nip'] ? '••••' . mb_substr($row['nip'], -4) : 'tidak tersedia';
+                            $statusText = $row['status'] ?: 'Tidak diketahui';
+                            $pillClass = match (strtoupper((string) $row['status'])) {
+                                'AKTIF' => 'pill-active',
+                                'CUTI' => 'pill-cuti',
+                                default => 'pill-muted',
+                            };
+                            if (bool_val($row['deleted'])) {
+                                $pillClass = 'pill-danger';
+                            }
+                            $link = $row['action'] === 'link_menara';
+                            $isSelected = $i === $selectedIndex;
+                        ?>
+                        <div class="detail-pane-panel" data-menara-panel="<?= $i ?>"<?= $isSelected ? '' : ' hidden' ?>>
+                            <div>
+                                <div class="detail-header">
+                                    <h3 class="detail-name"><?= esc($name) ?></h3>
+                                    <span class="pill-mini <?= $pillClass ?>"><?= esc($statusText) ?><?= bool_val($row['deleted']) ? ' · Terhapus' : '' ?></span>
+                                </div>
+                                <dl class="detail-dl">
+                                    <div><dt>NIP</dt><dd><?= esc($nip) ?></dd></div>
+                                    <div><dt>Unit Kerja</dt><dd><?= esc($row['unit_code'] ?? 'Tidak diketahui') ?></dd></div>
+                                    <div><dt>ID Menara</dt><dd><?= esc($row['menara_id']) ?></dd></div>
+                                    <div>
+                                        <dt>Akun MeetingKu</dt>
+                                        <dd>
+                                            <?php if ($link): ?>
+                                                <?= esc($row['local']['username']) ?> (<?= bool_val($row['local']['is_admin']) ? 'Admin' : 'Pegawai' ?>)
+                                            <?php else: ?>
+                                                Belum terdaftar
+                                            <?php endif; ?>
+                                        </dd>
+                                    </div>
+                                </dl>
+                            </div>
+                            <?php if (!$row['action']): ?>
+                                <div class="detail-boundary is-warning">
+                                    <strong>Tidak dapat ditambahkan</strong>
+                                    <span><?= esc($row['reason'] ?: 'Pegawai ini tidak memenuhi syarat untuk ditambahkan atau ditautkan.') ?></span>
+                                </div>
+                            <?php elseif ($link): ?>
+                                <?php $local = $row['local']; ?>
+                                <div class="detail-boundary">
+                                    <strong>Tautkan ke akun lokal</strong>
+                                    <span>Akun <strong><?= esc($local['nama']) ?></strong> (<?= esc($local['username']) ?>) akan mempertahankan peran <?= bool_val($local['is_admin']) ? 'Admin' : 'Pegawai' ?><?= bool_val($local['admin_suspended']) ? ' (hak admin ditangguhkan)' : '' ?>. Status Menara juga menentukan akses login lokal.</span>
+                                </div>
+                                <form method="post" action="<?= $settingsUrl ?>">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="<?= esc($row['action'], 'attr') ?>">
+                                    <input type="hidden" name="menara_id" value="<?= esc($row['menara_id'], 'attr') ?>">
+                                    <input type="hidden" name="revision" value="<?= esc($row['revision'], 'attr') ?>">
+                                    <input type="hidden" name="pegawai_id" value="<?= (int) $local['id'] ?>">
+                                    <input type="hidden" name="return_to" value="pegawai">
+                                    <button type="submit" class="btn btn-primary detail-cta">Tautkan akun</button>
+                                </form>
+                            <?php else: ?>
+                                <div class="detail-boundary">
+                                    <strong>Peran Pegawai via SSO</strong>
+                                    <span>Akun baru otomatis berperan Pegawai dan hanya dapat masuk saat SSO aktif.</span>
+                                </div>
+                                <form method="post" action="<?= $settingsUrl ?>">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="<?= esc($row['action'], 'attr') ?>">
+                                    <input type="hidden" name="menara_id" value="<?= esc($row['menara_id'], 'attr') ?>">
+                                    <input type="hidden" name="revision" value="<?= esc($row['revision'], 'attr') ?>">
+                                    <input type="hidden" name="return_to" value="pegawai">
+                                    <button type="submit" class="btn btn-primary detail-cta">Tambah pegawai</button>
+                                </form>
+                            <?php endif; ?>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
         <?php endif; ?>
-        <p>Data belum sesuai? Tutup dialog dan pilih <strong>Minta sinkronisasi</strong>.</p>
-        <div class="directory-sync-links">
-            <a href="<?= $settingsUrl ?>#konflik">Periksa konflik identitas</a>
-            <a href="<?= $settingsUrl ?>#akses">Kelola tautan atau ganti ID Menara</a>
-        </div>
+    </div>
+    <div class="modal-footer">
+        <span class="stale-hint">
+            Salinan Menara: <?= esc($sync['lastSync'] ?? 'belum pernah') ?> ·
+            <a href="<?= $settingsUrl ?>#konflik">Konflik &amp; tautan</a>
+        </span>
+        <button type="button" class="btn btn-ghost" data-directory-close>Tutup</button>
     </div>
 </dialog>
 <?php endif; ?>
