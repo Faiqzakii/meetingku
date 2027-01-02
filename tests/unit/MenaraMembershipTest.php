@@ -1,6 +1,7 @@
 <?php
 
 use App\Commands\MenaraLink;
+use App\Database\Migrations\AddMenaraUnitPolicy;
 use App\Database\Migrations\AutomateMenara;
 use App\Libraries\AccountAccess;
 use App\Libraries\MenaraDirectory;
@@ -122,6 +123,7 @@ final class MenaraMembershipTest extends CIUnitTestCase
         $this->assertSame(0, $employee['is_admin']);
         $this->assertSame(1, $employee['is_active']);
         $this->assertSame(1, $employee['sso_only']);
+        $this->assertNull($employee['menara_origin']);
         $this->assertNull($employee['no_hp']);
         $this->assertFalse($access->localLogin(self::NIP, '!'));
         $this->assertFalse($access->ssoLogin($verified));
@@ -131,8 +133,38 @@ final class MenaraMembershipTest extends CIUnitTestCase
         $this->db->table('sso_settings')->update(['enabled' => 1]);
         $this->assertTrue($access->ssoLogin($verified));
         $this->assertFalse(session('is_admin'));
+        (new AddMenaraUnitPolicy(new Forge($this->db)))->down();
         (new AutomateMenara(new Forge($this->db)))->down();
         $this->assertSame('unknown', password_get_info($this->model->find($employee['id'])['password'])['algoName']);
+    }
+
+    public function testUnitExitBlocksManagedLoginsAndSessionsEvenAfterAutomationIsDisabled(): void
+    {
+        $access = new AccountAccess($this->db);
+        $this->db->table('pegawai')->where('id', 2)->update(['menara_id' => 'm-2', 'menara_origin' => 'unit_link']);
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['unit_code' => '6500']);
+        $this->assertTrue($access->localLogin('lokal', 'test-only-local-passphrase'));
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['unit_code' => '6500 ']);
+        $access->refresh();
+        $this->assertFalse((bool) session('logged_in'));
+        $this->assertFalse($access->localLogin('lokal', 'test-only-local-passphrase'));
+        $this->assertFalse(AccountAccess::assignable($access->employee(2), $access->settings()));
+
+        $verified = ['sso_menara_id' => 'm-2', 'sso_expires_at' => time() + 600];
+        $this->db->table('sso_settings')->update(['enabled' => 1]);
+        $this->db->table('pegawai')->where('id', 2)->update(['sso_only' => 1, 'menara_origin' => 'unit_create']);
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['unit_code' => '6500', 'status' => 'CUTI']);
+        $this->db->table('pegawai')->where('id', 2)->update(['unit_suspended' => 1]);
+        $this->assertFalse($access->ssoLogin($verified));
+        $this->assertNull($access->recipient(2));
+        $this->db->table('pegawai')->where('id', 2)->update(['unit_suspended' => 0]);
+        $this->assertTrue($access->ssoLogin($verified));
+        $this->db->table('menara_pegawai')->where('menara_id', 'm-2')->update(['unit_code' => null]);
+        $access->refresh();
+        $this->assertFalse((bool) session('logged_in'));
+        $this->assertFalse($access->ssoLogin($verified));
+        $this->db->table('pegawai')->where('id', 2)->update(['menara_origin' => null]);
+        $this->assertTrue($access->ssoLogin($verified));
     }
 
     public function testSearchIsLocalBoundedLiteralAndStableAndRejectsMalformedQueries(): void
@@ -224,6 +256,7 @@ final class MenaraMembershipTest extends CIUnitTestCase
         $this->assertNull($this->model->find(2)['menara_id']);
         $this->submit('admin/sso', $search)->assertSessionHas('success');
         $this->submit('admin/sso', ['action' => 'unlink', 'pegawai_id' => '2', 'menara_id' => 'm-2'])->assertSessionHas('success');
+        $this->assertSame('unlinked', $this->model->find(2)['menara_origin']);
         $this->submit('admin/sso', $link)->assertSessionHas('error');
         $fresh = ['revision' => $settings->overview()['available'][2]['revision']] + $link;
         $this->assertTrue((new AccountAccess($this->db))->localLogin('cadangan', 'test-only-local-passphrase'));

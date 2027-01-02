@@ -29,31 +29,35 @@ final class MenaraDirectory
             throw new DomainException('--skip-history hanya untuk pemulihan manual dengan --snapshot.');
         }
         // Run IDs must order the captured revisions. A newer completion fences out every older writer.
-        [$state, $snapshot, $runId] = $this->transaction(function () use ($snapshot) {
-            (new AccountAccess($this->db))->settings(true);
+        [$state, $snapshot, $runId, $trackUnit] = $this->transaction(function () use ($snapshot) {
+            $settings = (new AccountAccess($this->db))->settings(true);
             $state = $this->state();
             $snapshot = $snapshot || $state['cursor'] === null;
+            $trackUnit = $snapshot && (MenaraUnitPlan::enabled($settings) || $this->db->table('pegawai')->select('id')
+                ->whereIn('menara_origin', AccountAccess::UNIT_ORIGINS)->get(1)->getRowArray() !== null);
             if (!$this->db->table('menara_sync_runs')->insert([
                 'kind' => $snapshot ? 'snapshot' : 'changes', 'started_at' => date('Y-m-d H:i:s'), 'status' => 'running',
             ])) {
                 throw new RuntimeException('Pencatatan sinkronisasi gagal.');
             }
-            return [$state, $snapshot, (int) $this->db->insertID()];
+            return [$state, $snapshot, (int) $this->db->insertID(), $trackUnit];
         });
         $revision = (int) $state['revision'];
         try {
             $fetch ??= MenaraClient::configured();
             if ($snapshot) {
                 [$cursor, $records] = MenaraPages::snapshot($fetch);
-                [$departures, $patches, $catchUp] = $this->reconcileSnapshot(
-                    $fetch, $state['cursor'], $scheduled, $skipHistory, $cursor, $records,
+                [$departures, $unitExits, $patches, $catchUp] = $this->reconcileSnapshot(
+                    $fetch, $state['cursor'], $scheduled, $skipHistory, $cursor, $records, $trackUnit,
                 );
                 $this->commitPage(
-                    $revision, $cursor, $records, true, $state['requested_at'], $runId, $departures, $patches, $skipHistory, $catchUp,
+                    $revision, $cursor, $records, true, $state['requested_at'], $runId,
+                    $departures, $unitExits, $patches, $skipHistory, $catchUp,
                 );
             } else {
-                foreach (MenaraPages::changes($fetch, $state['cursor']) as [$cursor, $records, $last, $departures]) {
-                    $this->commitPage($revision++, $cursor, $records, false, $state['requested_at'], $last ? $runId : null, $departures);
+                foreach (MenaraPages::changes($fetch, $state['cursor']) as [$cursor, $records, $last, $departures, $unitExits]) {
+                    $this->commitPage($revision++, $cursor, $records, false, $state['requested_at'], $last ? $runId : null,
+                        $departures, $unitExits);
                 }
             }
         } catch (Throwable $error) {
@@ -72,6 +76,7 @@ final class MenaraDirectory
         bool $skipHistory,
         string &$cursor,
         array &$records,
+        bool $trackUnit,
     ): array {
         // Keep the original omissions across pages: later changes win, even when the value is null.
         $fields = ['status' => true, 'nip' => true, 'nama' => true, 'unit_code' => true];
@@ -90,7 +95,7 @@ final class MenaraDirectory
             if ($missing) {
                 throw new DomainException('--skip-history memerlukan status, NIP, nama dan unit lengkap pada setiap baris snapshot.');
             }
-            return [[], [], []];
+            return [[], [], [], []];
         }
 
         // Include prior tombstones: a later return may omit any of their identity fields.
@@ -104,20 +109,21 @@ final class MenaraDirectory
             }
         }
         $known->freeResult();
-        if (!$scheduled && !$missing && !$absent) {
-            return [[], [], []];
+        if (!$scheduled && !$trackUnit && !$missing && !$absent) {
+            return [[], [], [], []];
         }
         if ($previous === null) {
-            if ($populated && ($missing || $absent)) {
-                throw new RuntimeException('Snapshot sebagian memerlukan cursor sebelumnya.');
+            if ($populated && ($missing || $absent || $trackUnit)) {
+                throw new RuntimeException('Pemulihan direktori ini memerlukan riwayat dari cursor sebelumnya.');
             }
-            return [[], [], []];
+            return [[], [], [], []];
         }
 
-        $departures = $patches = $catchUp = [];
+        $departures = $unitExits = $patches = $catchUp = [];
         $filled = false;
-        foreach (MenaraPages::changes($fetch, $previous) as [$next, $changes, , $exits]) {
+        foreach (MenaraPages::changes($fetch, $previous) as [$next, $changes, , $exits, $moves]) {
             $departures += $exits;
+            $unitExits += $moves;
             foreach ($changes as $id => $change) {
                 if (isset($missing[$id])) {
                     foreach (array_intersect_key($change, $missing[$id]) as $field => $value) {
@@ -132,15 +138,16 @@ final class MenaraDirectory
                 }
             }
             if ($next === $cursor) {
-                return [$departures, $patches, []];
+                return [$departures, $unitExits, $patches, []];
             }
         }
 
         // A page can straddle the opaque snapshot cursor. A later status must not be used
         // with an earlier unit or identity. Apply the full suffix before granting access.
-        if ($filled || $patches) {
-            foreach (MenaraPages::changes($fetch, $cursor) as [$next, $changes, , $exits]) {
+        if ($trackUnit || $filled || $patches) {
+            foreach (MenaraPages::changes($fetch, $cursor) as [$next, $changes, , $exits, $moves]) {
                 $departures += $exits;
+                $unitExits += $moves;
                 foreach ($changes as $id => $change) {
                     $catchUp[$id] = $change + ($catchUp[$id] ?? []);
                 }
@@ -150,7 +157,7 @@ final class MenaraDirectory
             }
             $cursor = $next;
         }
-        return [$departures, $patches, $catchUp];
+        return [$departures, $unitExits, $patches, $catchUp];
     }
 
     private function commitPage(
@@ -161,17 +168,19 @@ final class MenaraDirectory
         ?string $requestedAt,
         ?int $completedRun,
         array $departures = [],
+        array $unitExits = [],
         array $patches = [],
         bool $skipHistory = false,
         array $catchUp = [],
     ): void {
         $this->transaction(function () use (
-            $revision, $cursor, $records, $snapshot, $requestedAt, $completedRun, $departures, $patches, $skipHistory, $catchUp,
+            $revision, $cursor, $records, $snapshot, $requestedAt, $completedRun, $departures, $unitExits, $patches, $skipHistory, $catchUp,
         ) {
             $access = new AccountAccess($this->db);
             $settings = $access->settings(true);
             $automated = $settings['sync_identity'];
-            if ($skipHistory && $automated) {
+            $manageUnit = MenaraUnitPlan::enabled($settings);
+            if ($skipHistory && ($automated || $manageUnit)) {
                 throw new DomainException('Matikan otomatisasi akun Menara sebelum memakai --skip-history.');
             }
             $state = ['revision' => $revision + 1, 'cursor' => $cursor];
@@ -189,6 +198,7 @@ final class MenaraDirectory
                 || $this->db->affectedRows() !== 1) {
                 throw new RuntimeException('Sinkronisasi lain telah menyimpan perubahan.');
             }
+            $ready = $completedRun !== null && $this->syncActivity($this->state(), 1, $completedRun)['warning'] === null;
             if ($records !== []) {
                 $before = $this->revoked($access);
                 if ($snapshot) {
@@ -206,12 +216,15 @@ final class MenaraDirectory
                     }
                     $this->store($catchUp);
                 }
-                $after = $this->revoked($access);
-                // An exit and return can share one changes page. Never restore a prior grant or session.
-                $this->suspend($access, $before, $after, $departures);
+                // An exit and return can share one page. Never revive an old admin grant or session.
+                $this->suspend($access, $before, $this->revoked($access, $departures, $unitExits), $ready);
             }
 
             if ($completedRun !== null) {
+                if ($ready) {
+                    // Clearing the temporary hold never overrides status, unit, admin suspension or manual blocks.
+                    $this->db->table('pegawai')->where('unit_suspended', 1)->update(['unit_suspended' => 0]);
+                }
                 $message = $skipHistory ? 'Pemulihan tanpa riwayat. Periksa akun sebelum mengaktifkan otomatisasi.' : 'Direktori diperbarui.';
                 if ($automated || $records || $departures) {
                     $plan = new MenaraProvisioning($this->db, $settings);
@@ -222,6 +235,10 @@ final class MenaraDirectory
                         $this->recordConflicts($plan->conflicts());
                     }
                 }
+                if ($manageUnit) {
+                    $message .= $ready ? ' ' . $this->processUnit($access, $settings)
+                        : ' Unit 6500 dilewati. Periksa riwayat dan waktu snapshot.';
+                }
                 $this->finishRun($completedRun, 'completed', $message);
                 if ($snapshot) {
                     $this->db->table('menara_sync_runs')->where('started_at <', date('Y-m-d H:i:s', strtotime('-90 days')))->delete();
@@ -230,12 +247,34 @@ final class MenaraDirectory
         });
     }
 
-    private function revoked(AccountAccess $access): array
+    private function processUnit(AccountAccess $access, array $settings): string
+    {
+        // A stale snapshot must not grant access, but revocations still need to commit.
+        $emergency = (int) $settings['emergency_pegawai_id'];
+        $admin = $emergency > 0 ? $access->employee($emergency, true) : null;
+        if (!$admin || !AccountAccess::isEmergency($admin, $settings)) {
+            return 'Unit 6500 dilewati. Periksa admin darurat.';
+        }
+        return $this->applyUnit(new MenaraUnitPlan($this->db, $settings, $emergency));
+    }
+
+    public function applyUnit(MenaraUnitPlan $plan): string
+    {
+        $result = $plan->apply();
+        if ($plan->conflicts()) {
+            $this->recordConflicts($plan->conflicts());
+        }
+        return $result;
+    }
+
+    private function revoked(AccountAccess $access, array $departures = [], array $unitExits = []): array
     {
         $revoked = [];
         $rows = $access->employeeQuery()->where('p.menara_id IS NOT NULL')->get();
         while ($employee = $rows->getUnbufferedRow('array')) {
-            if (!AccountAccess::directoryActive($employee)) {
+            if (!AccountAccess::directoryActive($employee) || !AccountAccess::unitAllowed($employee)
+                || isset($departures[$employee['menara_id']])
+                || (isset($unitExits[$employee['menara_id']]) && AccountAccess::unitManaged($employee))) {
                 $revoked[$employee['id']] = $employee;
             }
         }
@@ -243,19 +282,18 @@ final class MenaraDirectory
         return $revoked;
     }
 
-    private function suspend(AccountAccess $access, array $before, array $after, array $departures): void
+    private function suspend(AccountAccess $access, array $before, array $after, bool $ready): void
     {
-        $exits = array_diff_key($after, $before);
-        foreach (array_chunk(array_keys($departures), 500) as $ids) {
-            $employees = $access->employeeQuery()->whereIn('p.menara_id', array_map('strval', $ids))->get()->getResultArray();
-            foreach ($employees as $employee) {
-                if (!isset($before[$employee['id']])) {
-                    $exits[$employee['id']] = $employee;
-                }
+        if (!$ready) {
+            // A partial page may already contain a return. Do not grant access until the final page commits.
+            $hold = array_filter($before + $after, static fn (array $row) => AccountAccess::unitManaged($row) && !$row['unit_suspended']);
+            foreach (array_chunk(array_keys($hold), 500) as $ids) {
+                $this->db->table('pegawai')->whereIn('id', $ids)->update(['unit_suspended' => 1]);
             }
         }
+        $exits = array_diff_key($after, $before);
         $priorDepartures = array_filter($before, static fn (array $row): bool => $row['matched_id'] !== null);
-        $admins = array_filter($priorDepartures + $after + $exits, AccountAccess::admin(...));
+        $admins = array_filter($priorDepartures + $after, AccountAccess::admin(...));
         foreach (array_chunk(array_keys($admins), 500) as $ids) {
             $this->db->table('pegawai')->whereIn('id', $ids)->update(['admin_suspended' => 1]);
         }
@@ -284,10 +322,15 @@ final class MenaraDirectory
         return $time !== false && date('Y-m-d H:i:s', $time) === $value ? $time : null;
     }
 
-    private function syncActivity(?array $state, int $limit): array
+    private function syncActivity(?array $state, int $limit, ?int $completing = null): array
     {
         $runs = $this->db->table('menara_sync_runs')->orderBy('id', 'DESC')->get($limit)->getResultArray();
         $latest = $runs[0] ?? null;
+        // Only the final page of the latest run can grant access in its own transaction.
+        if ($completing !== null && (int) ($latest['id'] ?? 0) === $completing && $latest['status'] === 'running') {
+            $latest['status'] = 'completed';
+            $latest['finished_at'] = $state['last_sync_at'];
+        }
         $now = time();
         $started = self::timestamp($latest['started_at'] ?? null);
         $finished = self::timestamp($latest['finished_at'] ?? null);
@@ -372,6 +415,9 @@ final class MenaraDirectory
         return $this->transaction(function () use ($apply, &$warning) {
             $settings = (new AccountAccess($this->db))->settings(true);
             if ($apply) {
+                if (MenaraUnitPlan::enabled($settings)) {
+                    throw new DomainException('Penautan massal lintas unit diblokir selama otomatisasi unit 6500 aktif.');
+                }
                 $this->requireReady();
             } else {
                 $state = $this->readState();
@@ -462,7 +508,7 @@ final class MenaraDirectory
                 continue;
             }
             if ($apply && (!$this->db->table('pegawai')->where(['id' => $local, 'nip' => $nip, 'menara_id' => null, 'is_active' => 1])
-                ->update(['menara_id' => $id]) || $this->db->affectedRows() !== 1)) {
+                ->update(['menara_id' => $id, 'menara_origin' => null]) || $this->db->affectedRows() !== 1)) {
                 throw new RuntimeException('Akun berubah saat penautan.');
             }
             ++$count;

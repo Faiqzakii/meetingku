@@ -9,20 +9,26 @@ use CodeIgniter\Database\Exceptions\DatabaseException;
 
 final readonly class AccountAccess
 {
+    public const UNIT_CODE = '6500';
+    public const UNIT_ORIGINS = ['unit_link', 'unit_create'];
+
     public function __construct(private BaseConnection $db)
     {
     }
 
     public function settings(bool $lock = false): array
     {
-        $query = $this->db->table('sso_settings')->select('id, enabled, emergency_pegawai_id, sync_identity')
+        $query = $this->db->table('sso_settings')
+            ->select('id, enabled, emergency_pegawai_id, sync_identity, unit_auto_link, unit_auto_create')
             ->where('id', 1)->getCompiledSelect();
         if ($lock && $this->db->DBDriver !== 'SQLite3') {
             $query .= ' FOR UPDATE';
         }
         $settings = $this->db->query($query)->getRowArray();
-        if ($settings === null || !in_array($settings['enabled'], [0, '0', 1, '1'], true)) {
-            throw new DatabaseException('Pengaturan login tidak tersedia.');
+        foreach (['enabled', 'unit_auto_link', 'unit_auto_create'] as $flag) {
+            if (!in_array($settings[$flag] ?? null, [0, '0', 1, '1'], true)) {
+                throw new DatabaseException('Pengaturan login tidak tersedia.');
+            }
         }
 
         return $settings;
@@ -32,7 +38,7 @@ final readonly class AccountAccess
     {
         return $this->db->table('pegawai p')
             ->select('p.id, p.nama, p.username, p.is_admin, p.is_active, p.menara_id, p.sso_only, p.admin_suspended, '
-                . 'm.menara_id AS matched_id, m.status, m.deleted')
+                . 'p.menara_origin, p.unit_suspended, m.menara_id AS matched_id, m.status, m.deleted, m.unit_code')
             ->join('menara_pegawai m', 'm.menara_id = p.menara_id', 'left');
     }
 
@@ -114,9 +120,20 @@ final readonly class AccountAccess
         return bool_val($employee['is_admin']) && !$employee['admin_suspended'];
     }
 
+    public static function unitManaged(array $employee): bool
+    {
+        return in_array($employee['menara_origin'] ?? null, self::UNIT_ORIGINS, true);
+    }
+
+    public static function unitAllowed(array $employee): bool
+    {
+        return !self::unitManaged($employee)
+            || (empty($employee['unit_suspended']) && ($employee['unit_code'] ?? null) === self::UNIT_CODE);
+    }
+
     public static function eligible(?array $employee): bool
     {
-        if ($employee === null || (int) $employee['is_active'] !== 1) {
+        if ($employee === null || (int) $employee['is_active'] !== 1 || !self::unitAllowed($employee)) {
             return false;
         }
 
@@ -270,6 +287,7 @@ final readonly class AccountAccess
         ]);
         $session->removeTempdata('menara_selection');
         $session->removeTempdata('menara_links');
+        $session->removeTempdata('menara_unit_review');
         $session->removeTempdata('meeting_form_retries');
         $session->removeTempdata('meeting_action_results');
         $session->regenerate(true);

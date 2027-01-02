@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Libraries\AccountAccess;
 use Closure;
 use CodeIgniter\Database\BaseBuilder;
 use CodeIgniter\Model;
@@ -192,8 +193,11 @@ class MeetingModel extends Model
 
     public function handoverCandidates(string $now, array $settings): BaseBuilder
     {
-        // Match AccountAccess::directoryActive even under case-insensitive, space-padding collations.
-        $status = $this->db->DBDriver === 'MySQLi' ? 'CAST(m.status AS BINARY)' : 'm.status';
+        // Match AccountAccess even under case-insensitive, space-padding collations.
+        $mysql = $this->db->DBDriver === 'MySQLi';
+        $status = $mysql ? 'CAST(m.status AS BINARY)' : 'm.status';
+        $origin = $mysql ? 'CAST(p.menara_origin AS BINARY)' : 'p.menara_origin';
+        $unit = $mysql ? 'CAST(m.unit_code AS BINARY)' : 'm.unit_code';
         $query = $this->withRoom()
             ->select('meeting.id, meeting.nama_keg, meeting.waktu_mulai, p.nama AS nama_pegawai')
             ->join('pegawai p', 'p.id = meeting.pegawai_id', 'left')
@@ -202,6 +206,9 @@ class MeetingModel extends Model
             ->groupStart()->where('p.id', null)->orWhere('p.is_active', 0)
             ->orGroupStart()->where('p.menara_id IS NOT NULL')
             ->groupStart()->where('m.status', null)->orWhereNotIn($status, ['AKTIF', 'CUTI'])->orWhere('m.deleted', 1)
+            ->groupEnd()->groupEnd()
+            ->orGroupStart()->whereIn($origin, AccountAccess::UNIT_ORIGINS)
+            ->groupStart()->where('p.unit_suspended', 1)->orWhere('m.unit_code', null)->orWhere($unit . ' !=', AccountAccess::UNIT_CODE)
             ->groupEnd()->groupEnd();
         if ($settings['enabled']) {
             $query->orGroupStart()->where('p.menara_id', null)->where('p.id !=', (int) $settings['emergency_pegawai_id'])->groupEnd();

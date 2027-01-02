@@ -29,7 +29,9 @@
     .sso-settings .link-review { min-width: 13rem; }
     .sso-settings .link-review p { margin-bottom: 12px; }
     .sso-settings section + section { margin-top: 20px; }
-    .sso-settings :is(#akses, #otomatisasi, #konflik) { scroll-margin-top: 90px; }
+    .sso-settings :is(#akses, #otomatisasi, #unit6500, #hasilUnit, #konflik) { scroll-margin-top: 90px; }
+    .sso-settings .unit-groups { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-block: 12px; }
+    #unit6500 .btn { max-width: 100%; height: auto; white-space: normal; }
     .sso-settings .sync-options { display: grid; gap: 12px; margin-block: 16px; }
     .sync-options label { cursor: pointer; }
     .sync-options input[type=checkbox] { width: 18px; height: 18px; vertical-align: middle; margin-right: 6px; }
@@ -100,7 +102,7 @@
 
     <section class="card card-section" id="otomatisasi">
         <h2>Pembaruan identitas otomatis: <?= $automated ? 'aktif' : 'nonaktif' ?></h2>
-        <p class="page-subtitle">Sinkronisasi hanya memperbarui akun yang sudah tertaut. Tidak ada penambahan otomatis. Untuk memilih pegawai, buka <a href="<?= site_url('pegawai') ?>">Manajemen Pengguna</a> → Tambah dari Menara.</p>
+        <p class="page-subtitle">Pilihan ini hanya memperbarui akun yang sudah tertaut dan terpisah dari <a href="#unit6500">otomatisasi unit 6500</a>. Untuk memilih pegawai satu per satu, buka <a href="<?= site_url('pegawai') ?>">Manajemen Pengguna</a> → Tambah dari Menara.</p>
         <p class="page-subtitle">Peran, blokir manual, kontak dan preferensi tetap diatur di MeetingKu. Status Menara tetap menentukan akses meski pembaruan identitas nonaktif.</p>
         <?php if ($activity['warning']): ?>
             <p role="alert"><?= esc($activity['warning']) ?></p>
@@ -114,7 +116,7 @@
         </form>
         <?php if ($preview !== null): ?>
             <script>
-            document.querySelector('.sync-options').addEventListener('change', () => {
+            document.querySelector('#otomatisasi .sync-options').addEventListener('change', () => {
                 const approval = document.getElementById('approveAutomation');
                 if (approval) approval.hidden = true;
             });
@@ -160,6 +162,97 @@
         </details>
     </section>
 
+    <section class="card card-section" id="unit6500">
+        <h2>Otomatisasi unit 6500</h2>
+        <p>Penautan: <strong><?= $unitPolicy['unit_auto_link'] ? 'aktif' : 'nonaktif' ?></strong> · Penambahan: <strong><?= $unitPolicy['unit_auto_create'] ? 'aktif' : 'nonaktif' ?></strong></p>
+        <p class="page-subtitle">Hanya untuk kode unit Menara tepat 6500, status AKTIF atau CUTI, tidak terhapus dan tanpa konflik. NIP harus tepat 18 digit dan unik di seluruh direktori, termasuk unit lain.</p>
+        <form class="sync-options" id="unitOptions" method="get" action="<?= $url ?>#unit6500">
+            <input type="hidden" name="simulate_unit" value="1">
+            <label><input type="checkbox" name="unit_auto_link" value="1" <?= $unitOptions['unit_auto_link'] ? 'checked' : '' ?>>Tautkan otomatis akun lokal aktif berperan Pegawai dengan NIP yang sama</label>
+            <label><input type="checkbox" name="unit_auto_create" value="1" <?= $unitOptions['unit_auto_create'] ? 'checked' : '' ?>>Tambahkan otomatis pegawai tanpa akun sebagai Pegawai khusus SSO</label>
+            <div><button type="submit" class="btn btn-secondary">Simulasikan unit 6500</button></div>
+        </form>
+        <p class="page-subtitle">Tautan lama dan manual tidak mengikuti batas unit. Akun yang tautannya dilepas manual tidak ditautkan ulang otomatis. Admin harus ditautkan satu per satu, kecuali admin darurat yang tidak boleh ditautkan.</p>
+        <p class="page-subtitle"><strong>Akun yang ditautkan atau dibuat otomatis:</strong> jika unit berubah atau tidak diketahui, akses ditangguhkan, sesi berakhir dan pesan pribadi yang menunggu dibatalkan. Saat kembali memenuhi syarat, blokir manual tetap berlaku dan hak admin perlu persetujuan ulang. Aturan ini tetap berlaku setelah kedua pilihan dimatikan.</p>
+        <?php if ($unitPolicy['unit_auto_link'] || $unitPolicy['unit_auto_create']): ?>
+            <form class="sso-form" method="post" action="<?= $url ?>">
+                <?= csrf_field() ?>
+                <button type="submit" class="btn btn-secondary" name="action" value="disable_unit_automation">Hentikan penautan dan penambahan otomatis</button>
+            </form>
+        <?php endif; ?>
+        <?php if ($unitPreviewError): ?>
+            <p class="alert alert-danger" role="alert"><?= esc($unitPreviewError) ?></p>
+        <?php elseif ($unitPreview !== null): ?>
+            <?php
+                $unitFlags = array_filter($unitOptions);
+                $unitPageUrl = static fn (string $group, int $page = 1): string => $url . '?' . http_build_query(
+                    ['simulate_unit' => 1] + $unitFlags + ['unit_group' => $group, 'unit_page' => $page]
+                ) . '#hasilUnit';
+                $groupKey = $unitPreview['group'];
+                $groupInfo = $unitPreview['groups'][$groupKey];
+                $page = $unitPreview['page'];
+                $pages = (int) ceil($groupInfo['count'] / $unitPreview['perPage']);
+            ?>
+            <p id="unitChanged" role="status" hidden>Pilihan berubah. Simulasikan ulang sebelum menerapkan.</p>
+            <div id="hasilUnit">
+                <h2>Hasil simulasi unit 6500</h2>
+                <p>Belum ada perubahan. Penautan: <?= $unitOptions['unit_auto_link'] ? 'aktif' : 'nonaktif' ?> · Penambahan: <?= $unitOptions['unit_auto_create'] ? 'aktif' : 'nonaktif' ?>.</p>
+                <nav class="unit-groups" aria-label="Kelompok simulasi unit 6500">
+                    <?php foreach ($unitPreview['groups'] as $key => $group): ?>
+                        <a class="btn btn-sm <?= $key === $groupKey ? 'btn-primary' : 'btn-secondary' ?>" href="<?= esc($unitPageUrl($key), 'attr') ?>" <?= $key === $groupKey ? 'aria-current="page"' : '' ?>><?= esc($group['label']) ?> (<?= (int) $group['count'] ?>)</a>
+                    <?php endforeach; ?>
+                </nav>
+                <?php if (!$unitPreview['rows']): ?>
+                    <p>Tidak ada pegawai dalam kelompok ini.</p>
+                <?php else: ?>
+                    <div class="table-scroll" role="region" aria-label="<?= esc($groupInfo['label'], 'attr') ?>" tabindex="0">
+                        <table class="table-modern">
+                            <thead><tr><th scope="col">Menara</th><th scope="col">Unit dan status</th><th scope="col">MeetingKu</th><th scope="col">Alasan</th></tr></thead>
+                            <tbody>
+                            <?php foreach ($unitPreview['rows'] as $row): ?>
+                                <tr>
+                                    <td><?= esc($row['nama'] ?? 'Tanpa nama') ?><br>NIP <?= esc($row['nip'] ?? '—') ?><br>ID <?= esc($row['menara_id'] ?? '—') ?></td>
+                                    <td>Unit <?= esc(trim((string) $row['unit_code']) === '' ? 'tidak diketahui' : $row['unit_code']) ?><br><?= esc($row['status'] ?? 'Status tidak diketahui') ?></td>
+                                    <td><?= esc($row['local_name'] ?? '—') ?><br><?= esc($row['username'] ?? '') ?></td>
+                                    <td><?= esc($row['reason'] ?? '—') ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+                <?php if ($pages > 1): ?>
+                    <nav class="unit-groups" aria-label="Halaman simulasi unit 6500">
+                        <?php if ($page > 1): ?><a class="btn btn-secondary btn-sm" href="<?= esc($unitPageUrl($groupKey, $page - 1), 'attr') ?>">Sebelumnya</a><?php endif; ?>
+                        <span>Halaman <?= (int) $page ?> dari <?= $pages ?></span>
+                        <?php if ($page < $pages): ?><a class="btn btn-secondary btn-sm" href="<?= esc($unitPageUrl($groupKey, $page + 1), 'attr') ?>">Berikutnya</a><?php endif; ?>
+                    </nav>
+                <?php endif; ?>
+                <?php if (!$unitFlags): ?>
+                    <p><?= $unitPolicy['unit_auto_link'] || $unitPolicy['unit_auto_create'] ? 'Gunakan tombol Hentikan penautan dan penambahan otomatis untuk mematikan kedua pilihan.' : 'Centang setidaknya satu pilihan lalu simulasikan ulang untuk mengaktifkannya.' ?></p>
+                <?php elseif (!$unitPreview['ready']): ?>
+                    <p role="alert">Periksa admin darurat dan status sinkronisasi sebelum menerapkan pilihan.</p>
+                <?php else: ?>
+                    <p>Periksa semua kelompok. Pilihan berlaku untuk seluruh pegawai yang memenuhi syarat, bukan hanya halaman ini. MeetingKu langsung memproses data terakhir, lalu mengulangi proses setiap sinkronisasi selesai dengan sukses.</p>
+                    <form class="sso-form" method="post" action="<?= $url ?>">
+                        <?= csrf_field() ?>
+                        <input type="hidden" name="unit_preview" value="<?= esc($unitPreview['token'], 'attr') ?>">
+                        <?php foreach ($unitFlags as $flag => $value): ?>
+                            <input type="hidden" name="<?= esc($flag, 'attr') ?>" value="1">
+                        <?php endforeach; ?>
+                        <button type="submit" class="btn btn-primary" name="action" value="unit_automation">Terapkan pilihan unit 6500</button>
+                    </form>
+                <?php endif; ?>
+            </div>
+            <script>
+            document.getElementById('unitOptions').addEventListener('change', () => {
+                document.getElementById('hasilUnit').hidden = true;
+                document.getElementById('unitChanged').hidden = false;
+            });
+            </script>
+        <?php endif; ?>
+    </section>
+
     <section class="card" id="konflik">
         <div class="card-section">
             <h2 id="reviewTitle">Konflik data (<?= count($conflicts) ?>)</h2>
@@ -194,7 +287,7 @@
         <div class="card-section">
             <h2 id="akses">Tautan dan akses pegawai</h2>
             <p class="page-subtitle">Tautan baru memerlukan akun lokal aktif dan NIP 18 digit yang sama dan unik di kedua sistem. Pegawai Menara harus berstatus AKTIF atau CUTI dan tidak terhapus, termasuk saat login lokal.</p>
-            <p class="page-subtitle">Melepas tautan mengakhiri sesi SSO dan menghapus pemeriksaan status Menara untuk login lokal.</p>
+            <p class="page-subtitle">Melepas tautan mengakhiri sesi SSO dan menghapus pemeriksaan Menara untuk login lokal. Tautkan kembali secara manual jika diperlukan.</p>
             <?php if (!$emergencyReady): ?>
                 <p>Tetapkan admin darurat lokal yang aktif dan belum tertaut sebelum menghubungkan akun atau mengganti ID Menara.</p>
             <?php elseif ($activity['warning'] !== null): ?>
@@ -251,9 +344,22 @@
                                 <?php else: ?>
                                     Belum terhubung
                                 <?php endif; ?>
+                                <?php if ($employee['menara_origin'] === 'unlinked'): ?><br>Tautan dilepas manual<?php endif; ?>
                             <?php else: ?>
                                 <?= esc($employee['menara_id']) ?> · <?= $employee['deleted'] ? 'Terhapus' : esc($employee['status'] ?? 'Tidak diketahui') ?><br>
                                 <?= esc($employee['menara_nama'] ?? '') ?> <?= esc($employee['menara_nip'] ?? '') ?>
+                                <?php if (\App\Libraries\AccountAccess::unitManaged($employee)): ?>
+                                    <br><?= $employee['menara_origin'] === 'unit_link' ? 'Ditautkan' : 'Dibuat' ?> otomatis · Unit 6500
+                                    <?php if (!\App\Libraries\AccountAccess::unitAllowed($employee)): ?>
+                                        <br><strong>Akses ditangguhkan: <?= match (true) {
+                                            $employee['unit_code'] === '6500' && bool_val($employee['unit_suspended']) => 'menunggu sinkronisasi selesai dengan sukses',
+                                            trim((string) $employee['unit_code']) === '' => 'unit tidak diketahui',
+                                            default => 'kode unit tidak persis 6500',
+                                        } ?></strong>
+                                    <?php endif; ?>
+                                <?php else: ?>
+                                    <br>Tautan lama atau manual
+                                <?php endif; ?>
                             <?php endif; ?>
                         </td>
                         <td>

@@ -383,7 +383,8 @@ class ImportMysqlDumpToPostgres extends BaseCommand
 
         // The initial SSO migration predates the automation flags.
         foreach ($pdo->query("SELECT * FROM ONLY {$settings}") as $row) {
-            if (isset($row['emergency_pegawai_id']) || !empty($row['enabled']) || !empty($row['auto_create']) || !empty($row['sync_identity'])) {
+            if (isset($row['emergency_pegawai_id']) || !empty($row['enabled']) || !empty($row['auto_create'])
+                || !empty($row['sync_identity']) || !empty($row['unit_auto_link']) || !empty($row['unit_auto_create'])) {
                 throw new RuntimeException('Target has an emergency account, SSO or automation configured. Replace pegawai only on a fresh, migrated target without SSO configuration.');
             }
         }

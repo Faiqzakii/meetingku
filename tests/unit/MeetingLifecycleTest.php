@@ -1,6 +1,7 @@
 <?php
 
 use App\Controllers\MeetingController;
+use App\Database\Migrations\AddMenaraUnitPolicy;
 use App\Database\Migrations\CreateZoomOperations;
 use App\Libraries\AccountAccess;
 use App\Libraries\MeetingNotice;
@@ -48,6 +49,8 @@ final class MeetingLifecycleTest extends CIUnitTestCase
         $this->db->query('CREATE TABLE menara_pegawai (menara_id TEXT PRIMARY KEY, nama TEXT, nip TEXT, status TEXT, deleted INTEGER DEFAULT 0, unit_code TEXT)');
         $this->db->query('CREATE TABLE sso_settings (id INTEGER PRIMARY KEY, enabled INTEGER, emergency_pegawai_id INTEGER, auto_create INTEGER DEFAULT 0, sync_identity INTEGER DEFAULT 0, provision_unit TEXT)');
         $this->db->query('INSERT INTO sso_settings (id, enabled, emergency_pegawai_id) VALUES (1, 0, 1)');
+        require_once APPPATH . 'Database/Migrations/2027-01-02-000001_AddMenaraUnitPolicy.php';
+        (new AddMenaraUnitPolicy(new Forge($this->db)))->up();
         $this->db->query(<<<'SQL'
             CREATE TABLE meeting (
                 id INTEGER PRIMARY KEY, nama_keg TEXT, ruangan_id INTEGER, pegawai_id INTEGER, jumlah_peserta INTEGER,
@@ -781,6 +784,28 @@ final class MeetingLifecycleTest extends CIUnitTestCase
             $candidates = $this->bookings->handoverCandidates(date('Y-m-d H:i:s'), $settings)->get()->getResultArray();
             $this->assertSame(AccountAccess::canUseApp($access->employee(1), $settings) ? [] : [$id],
                 array_column($candidates, 'id'), var_export($status, true));
+        }
+    }
+
+    public function testHandoverListsOnlyManagedOwnersWhoseUnitIsMissingOrSuspended(): void
+    {
+        $id = $this->otherBooking(new DateTimeImmutable('+4 days noon'), 'approved');
+        $this->db->table('menara_pegawai')->insert(['menara_id' => 'owner', 'status' => 'CUTI']);
+        $this->db->table('sso_settings')->update(['enabled' => 1]);
+        $access = new AccountAccess($this->db);
+        $settings = $access->settings();
+        foreach (['unit_link', 'unit_create', null] as $origin) {
+            $this->db->table('pegawai')->where('id', 2)->update([
+                'menara_id' => 'owner', 'menara_origin' => $origin, 'sso_only' => (int) ($origin === 'unit_create'),
+            ]);
+            foreach ([['6500', 0], ['6500 ', 0], ['06500', 0], ['6501', 0], [null, 0], ['6500', 1]] as [$unit, $suspended]) {
+                $this->db->table('menara_pegawai')->where('menara_id', 'owner')->update(['unit_code' => $unit]);
+                $this->db->table('pegawai')->where('id', 2)->update(['unit_suspended' => $suspended]);
+                $allowed = $origin === null || ($unit === '6500' && !$suspended);
+                $this->assertSame($allowed, AccountAccess::canUseApp($access->employee(2), $settings));
+                $candidates = $this->bookings->handoverCandidates(date('Y-m-d H:i:s'), $settings)->get()->getResultArray();
+                $this->assertSame($allowed ? [] : [$id], array_column($candidates, 'id'), var_export([$origin, $unit, $suspended], true));
+            }
         }
     }
 

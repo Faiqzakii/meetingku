@@ -63,8 +63,32 @@ final readonly class SsoSettings
                 $previewError = $e->getMessage();
             }
         }
+        $unitPolicy = ['unit_auto_link' => (int) $settings['unit_auto_link'], 'unit_auto_create' => (int) $settings['unit_auto_create']];
+        $unitOptions = $unitPolicy;
+        $unitPreview = $unitPreviewError = null;
+        session()->removeTempdata('menara_unit_review');
+        if (($query['simulate_unit'] ?? null) === '1') {
+            try {
+                self::rejectLegacyOptions($query);
+                $unitOptions = self::unitOptions($query, ['simulate_unit', 'unit_group', 'unit_page']);
+                $plan = new MenaraUnitPlan($this->db, $unitOptions, (int) $settings['emergency_pegawai_id'], review: true);
+                $token = null;
+                if ($emergencyReady && $activity['warning'] === null && MenaraUnitPlan::enabled($unitOptions)) {
+                    $key = bin2hex(random_bytes(32));
+                    $token = $plan->token($key, (int) session('pegawai_id'), $settings, $activity['revision']);
+                    session()->setTempdata('menara_unit_review', $key, 600);
+                }
+                $unitPreview = $plan->preview($employees, $query, $token);
+            } catch (DomainException $e) {
+                $unitPreviewError = $e->getMessage();
+            }
+        }
         return [
             'pageTitle' => 'Pengaturan SSO',
+            'unitPolicy' => $unitPolicy,
+            'unitOptions' => $unitOptions,
+            'unitPreview' => $unitPreview,
+            'unitPreviewError' => $unitPreviewError,
             'enabled' => (bool) $settings['enabled'],
             'emergencyId' => (int) $settings['emergency_pegawai_id'],
             'emergencyReady' => $emergencyReady,
@@ -123,6 +147,9 @@ final readonly class SsoSettings
             }
             self::rejectLegacyOptions($input);
             $action = $input['action'] ?? null;
+            if ($action !== 'unit_automation' && array_intersect(['unit_auto_link', 'unit_auto_create', 'unit_preview'], array_keys($input))) {
+                throw new DomainException('Ulangi simulasi unit 6500 sebelum menerapkan pilihan.');
+            }
             if (array_key_exists('revision', $input) && !in_array($action, ['add_menara', 'link_menara', 'link', 'replace'], true)) {
                 throw new DomainException(self::STALE_LINK);
             }
@@ -130,6 +157,7 @@ final readonly class SsoSettings
                 'enable', 'disable' => $this->toggle($settings, $action === 'enable'),
                 'resolve' => $this->resolve(self::positiveId($input['conflict_id'] ?? null)),
                 'automation' => $this->automation($settings, $input),
+                'unit_automation', 'disable_unit_automation' => $this->unitAutomation($settings, $input, $actor),
                 'request_sync' => $this->requestSync(),
                 'add_menara' => $this->add($settings, $input, $actor),
                 'link', 'link_menara', 'replace' => $this->link($settings, $input, $actor),
@@ -212,6 +240,47 @@ final readonly class SsoSettings
             : 'Otomatisasi dimatikan. Akun dan pemeriksaan status Menara tetap berlaku.';
     }
 
+    private static function unitOptions(array $input, array $allowed): array
+    {
+        $options = ['unit_auto_link' => 0, 'unit_auto_create' => 0];
+        if (array_diff(array_keys($input), $allowed, array_keys($options))) {
+            throw new DomainException('Pilihan unit tidak valid. Ulangi simulasi.');
+        }
+        foreach (array_intersect_key($input, $options) as $flag => $value) {
+            if (!in_array($value, ['0', '1'], true)) {
+                throw new DomainException('Pilihan unit tidak valid. Ulangi simulasi.');
+            }
+            $options[$flag] = (int) $value;
+        }
+        return $options;
+    }
+
+    private function unitAutomation(array $settings, array $input, int $actor): string
+    {
+        if ($input['action'] === 'disable_unit_automation') {
+            $options = ['unit_auto_link' => 0, 'unit_auto_create' => 0];
+            $message = 'Penautan dan penambahan otomatis dihentikan. Batas unit akun otomatis tetap berlaku.';
+        } else {
+            $options = self::unitOptions($input, ['action', 'unit_preview']);
+            $key = session()->getTempdata('menara_unit_review');
+            if (!MenaraUnitPlan::enabled($options) || !is_string($key) || !is_string($input['unit_preview'] ?? null)) {
+                throw new DomainException('Simulasikan kembali pilihan unit 6500 sebelum menerapkan.');
+            }
+            $directory = new MenaraDirectory($this->db);
+            $revision = $directory->requireReady();
+            $plan = new MenaraUnitPlan($this->db, $options, $this->requireEmergency($settings), review: true);
+            if (!hash_equals($plan->token($key, $actor, $settings, $revision), $input['unit_preview'])) {
+                throw new DomainException('Pilihan atau data pegawai berubah. Ulangi simulasi unit 6500.');
+            }
+            $message = $directory->applyUnit($plan);
+        }
+        session()->removeTempdata('menara_unit_review');
+        if (!$this->db->table('sso_settings')->where('id', 1)->update($options)) {
+            throw new DatabaseException('Otomatisasi unit tidak tersimpan.');
+        }
+        return $message;
+    }
+
     private function requestSync(): string
     {
         (new MenaraDirectory($this->db))->request();
@@ -277,7 +346,8 @@ final readonly class SsoSettings
                 continue;
             }
             $review = [$id, $employee['username'], $employee['nama'], $employee['nip'], $employee['is_active'],
-                $employee['sso_only'], $employee['is_admin'], $employee['admin_suspended'], $employee['access_version'], $old, $new];
+                $employee['sso_only'], $employee['is_admin'], $employee['admin_suspended'], $employee['access_version'],
+                $employee['menara_origin'], $old, $new];
             $new['revision'] = MenaraMembership::revision($key, $actor, $old === null ? 'link' : 'replace', $review, $settings, $revision);
             if ($old === null) {
                 $available[$id] = $new;
@@ -302,12 +372,8 @@ final readonly class SsoSettings
     {
         $this->requireEmergency($settings);
         $person = (new MenaraMembership($this->db))->confirm($input, $actor, $settings);
-        $now = date('Y-m-d H:i:s');
-        // The required password must remain unusable even after rolling back the SSO-only column.
-        if (!$this->db->table('pegawai')->insert($person + [
-            'username' => $person['nip'], 'password' => '!', 'is_admin' => false, 'is_active' => 1, 'sso_only' => 1,
-            'created_at' => $now, 'updated_at' => $now,
-        ]) || $this->db->affectedRows() !== 1) {
+        $account = MenaraMembership::ssoAccount($person, date('Y-m-d H:i:s'));
+        if (!$this->db->table('pegawai')->insert($account) || $this->db->affectedRows() !== 1) {
             throw new DatabaseException('Penambahan akun Menara gagal.');
         }
         return 'Pegawai ditambahkan. Akun ini hanya dapat masuk melalui SSO.';
@@ -326,7 +392,9 @@ final readonly class SsoSettings
             ? (new MenaraMembership($this->db))->confirm($input, $actor, $settings, $id)
             : $this->confirmLink($employee, $settings, $input, $actor, $replace);
         $data = ['menara_id' => $proposal['menara_id']];
-        if ($replace) {
+        if (!$replace) {
+            $data['menara_origin'] = null;
+        } else {
             if (bool_val($employee['is_admin'])) {
                 $data['admin_suspended'] = 1;
             }
@@ -402,7 +470,7 @@ final readonly class SsoSettings
                 throw new DomainException('Tautan akun khusus SSO atau pegawai nonaktif tidak dapat dilepas.');
             }
             $this->access->revoke([$id]);
-            $data = ['menara_id' => null];
+            $data = ['menara_id' => null, 'menara_origin' => 'unlinked'];
             $message = 'Tautan Menara dilepas.';
         } else {
             if ($action === 'deactivate' && $id === $actor) {

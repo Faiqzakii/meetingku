@@ -55,7 +55,7 @@ final class MenaraPages
             if (isset($seen[$next]) && ($next !== $cursor || $page['hasMore'] || $page['data'] !== [])) {
                 throw new RuntimeException('Cursor Menara berulang.');
             }
-            $records = $departures = [];
+            $records = $departures = $unitExits = [];
             foreach ($page['data'] as $change) {
                 $action = $change['action'] ?? null;
                 if (!in_array($action, ['CREATE', 'UPDATE', 'UPSERT', 'INSERT', 'DELETE'], true)) {
@@ -70,9 +70,12 @@ final class MenaraPages
                     && !in_array($record['status'], ['AKTIF', 'CUTI'], true))) {
                     $departures[$id] = true;
                 }
+                if (array_key_exists('unit_code', $record) && $record['unit_code'] !== AccountAccess::UNIT_CODE) {
+                    $unitExits[$id] = true;
+                }
                 $records[$id] = $record + ($records[$id] ?? []);
             }
-            yield [$next, $records, !$page['hasMore'], $departures];
+            yield [$next, $records, !$page['hasMore'], $departures, $unitExits];
             $cursor = $next;
         } while ($page['hasMore']);
     }

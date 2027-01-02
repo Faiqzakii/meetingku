@@ -4,6 +4,7 @@ namespace App\Libraries;
 
 use CodeIgniter\Database\BaseConnection;
 use CodeIgniter\Database\Exceptions\DatabaseException;
+use CodeIgniter\Database\ResultInterface;
 use DomainException;
 
 final readonly class MenaraMembership
@@ -107,7 +108,17 @@ final readonly class MenaraMembership
         return hash_hmac('sha256', serialize([$actor, (int) session('access_version'), $action, $row, $settings, $revision]), $key);
     }
 
-    private function blocked(array $row, int $emergency): ?string
+    public static function ssoAccount(array $person, string $now): array
+    {
+        // Keep the password unusable even if the SSO-only flag is later rolled back.
+        return [
+            'menara_id' => $person['menara_id'], 'nama' => self::trimmed($person['nama']), 'nip' => $person['nip'],
+            'username' => $person['nip'], 'password' => '!', 'is_admin' => false, 'is_active' => 1, 'sso_only' => 1,
+            'created_at' => $now, 'updated_at' => $now,
+        ];
+    }
+
+    public function blocked(array $row, int $emergency): ?string
     {
         return match (true) {
             !AccountAccess::directoryActive($row) => 'Hanya pegawai AKTIF atau CUTI yang belum terhapus yang dapat dipilih.',
@@ -132,9 +143,6 @@ final readonly class MenaraMembership
 
     private function lookup(string $value, bool $exact = false): array
     {
-        $directory = $this->db->escapeIdentifiers($this->db->prefixTable('menara_pegawai'));
-        $accounts = $this->db->escapeIdentifiers($this->db->prefixTable('pegawai'));
-        $conflicts = $this->db->escapeIdentifiers($this->db->prefixTable('menara_conflicts'));
         if ($exact) {
             $condition = 'menara_id = ?';
             $binds = [$value];
@@ -150,10 +158,34 @@ final readonly class MenaraMembership
             $binds = [mb_strtolower($literal), $literal];
         }
 
-        // Limit the display rows first. Uniqueness must include hidden results and retired IDs.
+        return $this->candidates($condition, $binds, true)->getResultArray();
+    }
+
+    public function unitCandidates(): \Generator
+    {
+        $accounts = $this->db->escapeIdentifiers($this->db->prefixTable('pegawai'));
+        $unit = $this->db->DBDriver === 'MySQLi' ? 'CAST(unit_code AS BINARY)' : 'unit_code';
+        $result = $this->candidates("{$unit} = ? AND menara_id NOT IN (SELECT menara_id FROM {$accounts} WHERE menara_id IS NOT NULL)",
+            [AccountAccess::UNIT_CODE], false);
+        try {
+            while ($row = $result->getUnbufferedRow('array')) {
+                yield $row;
+            }
+        } finally {
+            $result->freeResult();
+        }
+    }
+
+    private function candidates(string $condition, array $binds, bool $limited): ResultInterface
+    {
+        $directory = $this->db->escapeIdentifiers($this->db->prefixTable('menara_pegawai'));
+        $accounts = $this->db->escapeIdentifiers($this->db->prefixTable('pegawai'));
+        $conflicts = $this->db->escapeIdentifiers($this->db->prefixTable('menara_conflicts'));
+        // Only limit manual search. Both paths check duplicates against the whole directory.
+        $limit = $limited ? 'ORDER BY nama, menara_id LIMIT 21' : '';
         $result = $this->db->query(<<<SQL
             SELECT m.*, p.id, p.nama AS local_name, p.nip AS local_nip, p.username, p.is_admin,
-                p.admin_suspended, p.is_active, p.sso_only, p.access_version, p.menara_id AS linked_id,
+                p.admin_suspended, p.is_active, p.sso_only, p.access_version, p.menara_origin, p.menara_id AS linked_id,
                 (SELECT COUNT(*) FROM {$directory} d WHERE d.menara_id = m.menara_id) AS id_count,
                 (SELECT COUNT(*) FROM {$directory} d WHERE d.nip = m.nip) AS nip_count,
                 (SELECT COUNT(*) FROM {$accounts} a WHERE a.nip = m.nip) AS local_count,
@@ -162,13 +194,13 @@ final readonly class MenaraMembership
                     AND (p.id IS NULL OR a.id <> p.id)) AS taken,
                 EXISTS (SELECT 1 FROM {$conflicts} c WHERE c.menara_id = m.menara_id OR c.pegawai_id = p.id) AS conflict
             FROM (SELECT menara_id, nama, nip, status, deleted, unit_code FROM {$directory}
-                WHERE {$condition} ORDER BY nama, menara_id LIMIT 21) m
+                WHERE {$condition} {$limit}) m
             LEFT JOIN {$accounts} p ON p.id = (SELECT MIN(a.id) FROM {$accounts} a WHERE a.nip = m.nip)
             ORDER BY m.nama, m.menara_id
             SQL, $binds);
         if ($result === false) {
             throw new DatabaseException('Pencarian pegawai Menara gagal.');
         }
-        return $result->getResultArray();
+        return $result;
     }
 }

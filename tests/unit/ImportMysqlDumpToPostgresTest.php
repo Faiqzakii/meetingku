@@ -191,14 +191,17 @@ final class ImportMysqlDumpToPostgresTest extends CIUnitTestCase
             $this->assertSame(2, (int) $pdo->query("SELECT COUNT(*) FROM {$schema}.fixture_pegawai")->fetchColumn());
 
             $settings = "{$schema}.fixture_sso_settings";
-            $pdo->exec("CREATE TABLE {$settings} (emergency_pegawai_id BIGINT, enabled SMALLINT, auto_create SMALLINT, sync_identity SMALLINT)");
-            $pdo->exec("INSERT INTO {$settings} VALUES (20, 0, 0, 0)");
+            $pdo->exec("CREATE TABLE {$settings} (emergency_pegawai_id BIGINT, enabled SMALLINT, auto_create SMALLINT, "
+                . 'sync_identity SMALLINT, unit_auto_link SMALLINT, unit_auto_create SMALLINT)');
+            $pdo->exec("INSERT INTO {$settings} VALUES (20, 0, 0, 0, 0, 0)");
             $pdo->exec("CREATE TABLE {$shadow}.fixture_sso_settings AS SELECT * FROM {$settings}");
             $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (20, 0);\n", function (string $file) use ($command, $options, $pdo, $settings, $schema): void {
                 $params = $options + ['file' => $file, 'tables' => 'pegawai'];
                 $this->assertSame(EXIT_SUCCESS, $command->run($params + ['dry-run' => null]));
-                foreach (['20, 0, 0, 0', 'NULL, 1, 0, 0', 'NULL, 0, 1, 0', 'NULL, 0, 0, 1'] as $values) {
-                    $pdo->exec("UPDATE {$settings} SET (emergency_pegawai_id, enabled, auto_create, sync_identity) = ({$values})");
+                foreach (['20, 0, 0, 0, 0, 0', 'NULL, 1, 0, 0, 0, 0', 'NULL, 0, 1, 0, 0, 0',
+                    'NULL, 0, 0, 1, 0, 0', 'NULL, 0, 0, 0, 1, 0', 'NULL, 0, 0, 0, 0, 1'] as $values) {
+                    $pdo->exec("UPDATE {$settings} SET (emergency_pegawai_id, enabled, auto_create, sync_identity, "
+                        . "unit_auto_link, unit_auto_create) = ({$values})");
                     $before = $pdo->query("SELECT * FROM {$settings}")->fetch();
                     $this->resetStreamFilterBuffer();
                     $this->assertSame(EXIT_ERROR, $command->run($params));
@@ -207,7 +210,7 @@ final class ImportMysqlDumpToPostgresTest extends CIUnitTestCase
                     $this->assertSame(['20:true', '21:false'], $pdo->query("SELECT id || ':' || aktif::text FROM {$schema}.fixture_pegawai ORDER BY id")->fetchAll(PDO::FETCH_COLUMN));
                 }
             });
-            $pdo->exec("UPDATE {$settings} SET sync_identity = 0");
+            $pdo->exec("UPDATE {$settings} SET unit_auto_create = 0");
             $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (20, 1), (21, 1);\n", function (string $file) use ($command, $options): void {
                 $this->assertSame(EXIT_SUCCESS, $command->run($options + ['file' => $file, 'tables' => 'pegawai']), $this->getStreamFilterBuffer());
             });

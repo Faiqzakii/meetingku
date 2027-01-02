@@ -67,6 +67,7 @@
         <div class="directory-sync-links">
             <a href="<?= $settingsUrl ?>#konflik">Konflik identitas</a>
             <a href="<?= $settingsUrl ?>#otomatisasi">Simulasi dan riwayat</a>
+            <a href="<?= $settingsUrl ?>#unit6500">Otomatisasi unit 6500</a>
             <a href="<?= $settingsUrl ?>#akses">Tautan akun</a>
         </div>
     </section>
@@ -162,8 +163,16 @@
                                 <?php if ($linked): ?>
                                     Menara
                                     <span class="account-detail"><?= esc($status) ?></span>
+                                    <?php if (\App\Libraries\AccountAccess::unitManaged($p)): ?>
+                                        <span class="account-detail"><?= $p['menara_origin'] === 'unit_link' ? 'Ditautkan' : 'Dibuat' ?> otomatis · Unit 6500</span>
+                                    <?php else: ?>
+                                        <span class="account-detail">Tautan lama atau manual</span>
+                                    <?php endif; ?>
                                 <?php else: ?>
                                     Lokal
+                                    <?php if ($p['menara_origin'] === 'unlinked'): ?>
+                                        <span class="account-detail">Tautan dilepas manual</span>
+                                    <?php endif; ?>
                                 <?php endif; ?>
                                 <?php if ($p['conflict']): ?>
                                     <a class="directory-inline-link" href="<?= $settingsUrl ?>#konflik">Konflik identitas</a>
@@ -178,6 +187,12 @@
                                 <?php endif; ?>
                                 <?php if ($emergency): ?>
                                     <span class="account-detail">Login darurat</span>
+                                <?php elseif (!\App\Libraries\AccountAccess::unitAllowed($p)): ?>
+                                    <span class="account-detail">Akses ditangguhkan: <?= match (true) {
+                                        $p['unit_code'] === '6500' && bool_val($p['unit_suspended']) => 'menunggu sinkronisasi selesai dengan sukses',
+                                        trim((string) $p['unit_code']) === '' => 'unit tidak diketahui',
+                                        default => 'kode unit tidak persis 6500',
+                                    } ?></span>
                                 <?php elseif (!$linked && $ssoEnabled): ?>
                                     <span class="account-detail">Belum tertaut saat SSO aktif</span>
                                 <?php elseif ($ssoOnly && !$ssoEnabled): ?>

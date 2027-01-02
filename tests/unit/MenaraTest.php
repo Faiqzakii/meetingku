@@ -4,6 +4,7 @@ use App\Commands\MenaraLink;
 use App\Commands\MenaraScheduler;
 use App\Commands\MenaraSync;
 use App\Database\Migrations\AddAccountsSso;
+use App\Database\Migrations\AddMenaraUnitPolicy;
 use App\Database\Migrations\DisableMenaraAutoCreation;
 use App\Libraries\AccountAccess;
 use App\Libraries\MenaraClient;
@@ -24,6 +25,7 @@ final class MenaraTest extends CIUnitTestCase
 
     private const NIP = '000000000000000001';
     private AddAccountsSso $migration;
+    private AddMenaraUnitPolicy $unitPolicy;
     private MenaraDirectory $directory;
 
     protected function setUp(): void
@@ -44,6 +46,9 @@ final class MenaraTest extends CIUnitTestCase
         $this->migration->up();
         require_once APPPATH . 'Database/Migrations/2026-12-31-000002_AutomateMenara.php';
         (new \App\Database\Migrations\AutomateMenara(new Forge($this->db)))->up();
+        require_once APPPATH . 'Database/Migrations/2027-01-02-000001_AddMenaraUnitPolicy.php';
+        $this->unitPolicy = new AddMenaraUnitPolicy(new Forge($this->db));
+        $this->unitPolicy->up();
         $this->directory = new MenaraDirectory($this->db);
     }
 
@@ -64,6 +69,10 @@ final class MenaraTest extends CIUnitTestCase
         $this->db->query("INSERT INTO mt_pegawai (menara_id) VALUES (NULL), ('A'), ('a')");
         $this->db->query("INSERT OR IGNORE INTO mt_pegawai (menara_id) VALUES ('A')");
         $this->assertSame(4, $this->db->table('pegawai')->countAllResults());
+        $this->unitPolicy->down();
+        $this->assertArrayNotHasKey('menara_origin', $this->row('pegawai', ['id' => 7]));
+        $this->assertArrayNotHasKey('unit_auto_link', $this->row('sso_settings'));
+        $this->assertArrayNotHasKey('unit_auto_create', $this->row('sso_settings'));
         (new \App\Database\Migrations\AutomateMenara(new Forge($this->db)))->down();
         $this->migration->down();
         $legacy = $this->row('pegawai', ['id' => 7]);
@@ -81,6 +90,7 @@ final class MenaraTest extends CIUnitTestCase
 
     public function testUpgradeAndRollbackKeepCreationOffWithoutChangingAccountsOrOtherSettings(): void
     {
+        $this->unitPolicy->down();
         require_once APPPATH . 'Database/Migrations/2027-01-01-000001_DisableMenaraAutoCreation.php';
         $migration = new DisableMenaraAutoCreation(new Forge($this->db));
         $this->db->table('pegawai')->insert([
@@ -95,6 +105,47 @@ final class MenaraTest extends CIUnitTestCase
             $this->assertEquals($settings + ['id' => 1, 'auto_create' => 0, 'provision_unit' => null], $this->row('sso_settings'));
             $this->assertSame($accounts, $this->db->table('pegawai')->orderBy('id')->get()->getResultArray());
         }
+    }
+
+    public function testUnitPolicyStartsOffForExistingLinksAndCannotBeDroppedWhileInUse(): void
+    {
+        $this->unitPolicy->down();
+        $this->db->table('pegawai')->update(['menara_id' => 'existing']);
+        $this->db->table('sso_settings')->update(['auto_create' => 1, 'provision_unit' => '6500', 'sync_identity' => 1]);
+        $this->unitPolicy->up();
+        $access = new AccountAccess($this->db);
+        $this->assertNull($access->employee(7)['menara_origin']);
+        $this->assertSame('existing', $access->employee(7)['menara_id']);
+        $this->assertSame(0, $access->settings()['unit_auto_link']);
+        $this->assertSame(0, $access->settings()['unit_auto_create']);
+        $this->assertSame(1, $access->settings()['sync_identity']);
+
+        foreach ([[1, 0, null], [0, 1, null], [0, 0, 'unit_link'], [0, 0, 'unit_create']] as [$link, $create, $origin]) {
+            $this->db->table('sso_settings')->update(['unit_auto_link' => $link, 'unit_auto_create' => $create]);
+            $this->db->table('pegawai')->update(['menara_origin' => $origin, 'is_active' => 0]);
+            try {
+                $this->unitPolicy->down();
+                $this->fail('Rollback removed a policy still in use.');
+            } catch (RuntimeException $e) {
+                $this->assertStringContainsString('Rollback', $e->getMessage());
+            }
+            $this->assertSame($origin, $access->employee(7)['menara_origin']);
+            $this->assertSame($link, $access->settings()['unit_auto_link']);
+            $this->assertSame($create, $access->settings()['unit_auto_create']);
+        }
+    }
+
+    public function testUnitAutomationRejectsDuplicateLocalNipWithoutCreatingAnotherAccount(): void
+    {
+        $nip = '000000000000000008';
+        $this->db->table('pegawai')->insertBatch([['id' => 8, 'nip' => $nip], ['id' => 9, 'nip' => $nip]]);
+        $this->db->table('sso_settings')->update(['emergency_pegawai_id' => 7, 'unit_auto_link' => 1, 'unit_auto_create' => 1]);
+        $this->directory->sync(fn () => $this->snapshot('v1', [[
+            'id' => 'm8', 'nip' => $nip, 'namaLengkap' => 'Pegawai Uji', 'status' => 'AKTIF', 'unitKerja' => ['code' => '6500'],
+        ]]));
+        $this->assertSame(3, $this->db->table('pegawai')->countAllResults());
+        $this->assertSame(0, $this->db->table('pegawai')->where('menara_id IS NOT NULL')->countAllResults());
+        $this->assertSame('m8', $this->row('menara_conflicts')['menara_id']);
     }
 
     public function testSnapshotPinsCursorAndMarksOnlyMissingEmployeesWithoutLinkingAnyone(): void

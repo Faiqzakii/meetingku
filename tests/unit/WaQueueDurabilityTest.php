@@ -2,6 +2,7 @@
 
 use App\Commands\WaDailySummary;
 use App\Commands\WaWorker;
+use App\Database\Migrations\AddMenaraUnitPolicy;
 use App\Database\Migrations\AddWaNoticeProvenance;
 use App\Database\Migrations\HardenWaQueue;
 use App\Libraries\GowaClient;
@@ -81,6 +82,8 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         $this->queueDb->query('CREATE TABLE test_menara_pegawai (menara_id TEXT PRIMARY KEY, nama TEXT, nip TEXT, status TEXT, deleted INTEGER DEFAULT 0, unit_code TEXT)');
         $this->queueDb->query('CREATE TABLE test_sso_settings (id INTEGER PRIMARY KEY, enabled INTEGER, emergency_pegawai_id INTEGER, auto_create INTEGER DEFAULT 0, sync_identity INTEGER DEFAULT 0, provision_unit TEXT)');
         $this->queueDb->query('INSERT INTO test_sso_settings (id, enabled, emergency_pegawai_id) VALUES (1, 0, NULL)');
+        require_once APPPATH . 'Database/Migrations/2027-01-02-000001_AddMenaraUnitPolicy.php';
+        (new AddMenaraUnitPolicy(new Forge($this->queueDb)))->up();
         $this->queueDb->query(<<<'SQL'
             CREATE TABLE test_meeting (
                 id INTEGER PRIMARY KEY, nama_keg TEXT, ruangan_id INTEGER, pegawai_id INTEGER,
@@ -510,6 +513,31 @@ final class WaQueueDurabilityTest extends CIUnitTestCase
         Services::injectMock('curlrequest', $http);
         $this->processBatch(1);
         $this->assertSame('cancelled', $this->queue->find($message)['status']);
+    }
+
+    public function testWorkerRechecksUnitAtDispatchWithoutRestrictingManualLinks(): void
+    {
+        $this->migration->up();
+        $id = $this->agendaMeeting('Alih tugas', date('Y-m-d', strtotime('tomorrow')));
+        $this->queueDb->table('meeting')->where('id', $id)->update(['pegawai_id' => 1]);
+        $this->queueDb->table('pegawai')->where('id', 1)->update(['menara_id' => 'owner', 'menara_origin' => 'unit_link']);
+        $this->queueDb->table('menara_pegawai')->insert(['menara_id' => 'owner', 'status' => 'AKTIF', 'unit_code' => '6500']);
+        $notice = ['meta_kind' => 'meeting_handover', 'meta_meeting_id' => $id, 'meta_pegawai_id' => 1,
+            'to_number' => '628123456', 'meta_revision' => MeetingNotice::revision((new MeetingModel($this->queueDb))->find($id), 'meeting_handover')];
+        $managed = $this->insert($notice);
+        $this->peerDb->table('menara_pegawai')->where('menara_id', 'owner')->update(['unit_code' => '6501']);
+        $http = $this->createMock(CURLRequest::class);
+        $http->expects($this->once())->method('request')->willReturn(
+            $this->response(200, ['code' => 'SUCCESS', 'results' => ['message_id' => 'manual-owner']])
+        );
+        Services::injectMock('curlrequest', $http);
+        $this->processBatch(1);
+        $this->assertSame('cancelled', $this->queue->find($managed)['status']);
+
+        $this->peerDb->table('pegawai')->where('id', 1)->update(['menara_origin' => null]);
+        $manual = $this->insert($notice);
+        $this->processBatch(1);
+        $this->assertSame('sent', $this->queue->find($manual)['status']);
     }
 
     public function testHandoverSurvivesBookingEditsButNotAnEarlierAssignmentToTheSameEmployee(): void
