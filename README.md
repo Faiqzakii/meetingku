@@ -420,6 +420,24 @@ docker compose exec reverse-proxy wget -q -O - http://127.0.0.1/healthz
 
 Output probe yang diharapkan: `ok`. `unhealthy` tidak otomatis me-restart container; restart policy `unless-stopped` berlaku saat proses container berhenti.
 
+### Menara restart sebelum sinkronisasi
+
+Jika log `meetingku-menara` hanya berisi `""` tanpa header CodeIgniter, periksa apakah Spark bisa mulai. Pada image lama, `writable/cache` bisa tidak ada atau tidak bisa ditulis. Menara memakai direktori lokal container, bukan volume `writable_data` yang berisi sesi dan unggahan aplikasi. Pemeriksaan berikut tidak menjalankan sinkronisasi:
+
+```bash
+docker compose --profile menara run --rm --no-deps --user www-data meetingku-menara php spark list --simple
+```
+
+Setelah memperbarui Dockerfile, **build ulang image dan buat ulang container** di Coolify. Restart image lama saja tidak cukup. Jika memakai Compose langsung, dari direktori deployment dengan konfigurasi yang sama:
+
+```bash
+docker compose --profile menara up -d --build --no-deps --force-recreate meetingku-menara
+docker compose --profile menara ps meetingku-menara
+docker compose --profile menara logs --tail=30 meetingku-menara
+```
+
+Pastikan `menara:scheduler` muncul saat menjalankan pemeriksaan Spark, status container tetap `running`, dan waktu sinkronisasi terakhir di **Pengaturan SSO** bertambah. Jika header muncul disertai pesan gagal sinkronisasi, periksa migrasi, koneksi database, dan izin `pegawai:read` tanpa mencetak kunci atau mengaktifkan mode debug produksi.
+
 ## Import Data MySQL ke PostgreSQL
 
 Gunakan saat aplikasi lama masih memakai MySQL dan deployment baru memakai PostgreSQL. Jalankan migrasi PostgreSQL dulu agar schema target tersedia, lalu import data dari dump MySQL.

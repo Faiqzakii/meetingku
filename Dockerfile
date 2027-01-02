@@ -20,9 +20,16 @@ WORKDIR /var/www/html
 COPY composer.json composer.lock ./
 RUN composer install --no-dev --prefer-dist --no-interaction --no-scripts --optimize-autoloader
 COPY . .
+# Menara uses the image filesystem, not the web application's writable volume.
 RUN composer dump-autoload --optimize \
+    && mkdir -p writable/cache writable/logs writable/session writable/uploads writable/debugbar \
     && chown -R www-data:www-data writable \
     && printf '%s\n' '[www]' 'access.format = "%R - %u %t %m %s"' > /usr/local/etc/php-fpm.d/zzz-access.conf
+
+USER www-data
+RUN CI_ENVIRONMENT=production php spark list --simple | grep -Fx 'menara:scheduler' \
+    || { echo 'Spark failed to load menara:scheduler. Check writable/cache and its permissions.' >&2; exit 1; }
+USER root
 
 EXPOSE 9000
 
