@@ -1,14 +1,15 @@
 <?php
 
+use App\Controllers\RuanganController;
+use App\Libraries\AccountAccess;
 use App\Models\RuanganModel;
-use CodeIgniter\Config\Factories;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\FeatureTestTrait;
 use CodeIgniter\Test\TestResponse;
-use Config\Database;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
+use Tests\Support\Libraries\PegawaiTestDatabase;
 
 /** @internal */
 #[RunTestsInSeparateProcesses]
@@ -27,15 +28,9 @@ final class RuanganAgendaAccessTest extends CIUnitTestCase
             $this->markTestSkipped('SQLite3 is required for room agenda tests.');
         }
 
-        $config = new class extends Database {
-            public array $tests = ['DBDriver' => 'SQLite3', 'database' => ':memory:', 'DBDebug' => true, 'foreignKeys' => true];
-        };
-        $config->defaultGroup = 'tests';
-        Factories::injectMock('config', Database::class, $config);
-        $this->db = Database::connect('tests');
+        $this->db = PegawaiTestDatabase::create();
         $this->db->query('CREATE TABLE ruangan (id INTEGER PRIMARY KEY, nama_ruangan TEXT, tipe TEXT, '
             . 'is_active INTEGER NOT NULL, created_at TEXT, updated_at TEXT)');
-        $this->db->query('CREATE TABLE pegawai (id INTEGER PRIMARY KEY, nama TEXT, username TEXT, is_admin INTEGER, password TEXT)');
         $this->db->query('CREATE TABLE meeting (id INTEGER PRIMARY KEY, nama_keg TEXT, ruangan_id INTEGER, '
             . 'pegawai_id INTEGER, waktu_mulai TEXT, waktu_selesai TEXT, status TEXT, '
             . 'FOREIGN KEY (ruangan_id) REFERENCES ruangan(id) ON DELETE RESTRICT)');
@@ -43,9 +38,9 @@ final class RuanganAgendaAccessTest extends CIUnitTestCase
             (1, 'Ruang Uji Agenda', 'Hybrid', 1),
             (2, 'Ruang Nonaktif', 'Offline', 0),
             (3, 'Ruang Kosong', 'Offline', 1)");
-        $this->db->query("INSERT INTO pegawai VALUES
-            (1, 'Nama Pemohon Internal', 'admin-ruang', 1, ?),
-            (2, 'Pegawai Biasa', 'pegawai-ruang', 0, ?)", [self::PASSWORD_HASH, self::PASSWORD_HASH]);
+        $this->db->query("INSERT INTO pegawai (id, nama, nip, username, is_admin, password) VALUES
+            (1, 'Nama Pemohon Internal', '198501012010011001', 'admin-ruang', 1, ?),
+            (2, 'Pegawai Biasa', '198501012010011002', 'pegawai-ruang', 0, ?)", [self::PASSWORD_HASH, self::PASSWORD_HASH]);
         $this->db->query(<<<'SQL'
             INSERT INTO meeting VALUES
                 (1, 'Rapat Uji Menunggu', 1, 1, '2025-09-15 08:00:00', '2025-09-15 09:00:00', 'pending'),
@@ -87,6 +82,49 @@ final class RuanganAgendaAccessTest extends CIUnitTestCase
                 $agenda->assertDontSee($detail);
             }
         }
+    }
+
+    public static function revokedRoomWrites(): iterable
+    {
+        yield 'demotion before creation' => ['create', ['is_admin' => 0]];
+        yield 'suspension before update' => ['update', ['admin_suspended' => 1]];
+        yield 'revocation before deleting an empty room' => ['delete', ['access_version' => 1]];
+    }
+
+    #[DataProvider('revokedRoomWrites')]
+    public function testRoomWriteRechecksAdminAfterIdentityFilter(string $action, array $change): void
+    {
+        session()->set(self::identity(1));
+        (new AccountAccess($this->db))->refresh();
+        $this->assertTrue(session('is_admin'));
+        $rooms = new RuanganModel($this->db);
+        $before = $rooms->orderBy('id')->findAll();
+        $request = service('incomingrequest');
+        $request->setGlobal('post', ['nama_ruangan' => 'Ruang Baru', 'tipe' => 'Online', 'is_active' => '1']);
+        $controller = new RuanganController();
+        $controller->initController($request, service('response'), service('logger'));
+        $this->db->table('pegawai')->where('id', 1)->update($change);
+
+        $response = $action === 'create' ? $controller->create() : $controller->{$action}(3);
+
+        $this->assertSame(302, $response->getStatusCode());
+        $this->assertSame($before, $rooms->orderBy('id')->findAll());
+        $this->assertNotEmpty(session()->getFlashdata('error'));
+        $this->assertNull(session()->getFlashdata('success'));
+        $this->assertSame(0, $this->db->transDepth);
+    }
+
+    public function testCurrentAdminCanCreateAndDeleteAnUnusedRoom(): void
+    {
+        $this->postAsAdmin('/ruangan/create', [
+            'nama_ruangan' => 'Ruang Baru', 'tipe' => 'Online', 'is_active' => '1',
+        ])->assertSessionHas('success');
+        $rooms = new RuanganModel($this->db);
+        $created = $rooms->where('nama_ruangan', 'Ruang Baru')->first();
+        $this->assertSame('Online', $created['tipe']);
+        $this->assertTrue(bool_val($created['is_active']));
+        $this->postAsAdmin('/ruangan/delete/' . $created['id'])->assertSessionHas('success');
+        $this->assertNull($rooms->find($created['id']));
     }
 
     public function testRoomCanKeepItsNameWhenDeactivatedWithoutRemovingBookings(): void

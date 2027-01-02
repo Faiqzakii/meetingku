@@ -44,6 +44,9 @@ services:
       TZ: ${APP_TZ:-Asia/Makassar}
       CI_ENVIRONMENT: production
       app.baseURL: ${APP_BASE_URL:?Set APP_BASE_URL in your environment}
+      ACCOUNTS_URL: ${ACCOUNTS_URL:-https://accounts.kaltarastats.id}
+      ACCOUNTS_CLIENT_ID: ${ACCOUNTS_CLIENT_ID:-}
+      ACCOUNTS_CLIENT_SECRET: ${ACCOUNTS_CLIENT_SECRET:-}
       database.default.hostname: ${DB_HOST:?Set DB_HOST in your environment}
       database.default.database: ${DB_DATABASE:?Set DB_DATABASE in your environment}
       database.default.username: ${DB_USERNAME:?Set DB_USERNAME in your environment}
@@ -133,6 +136,33 @@ services:
       zoom.password: ${ZOOM_PASSWORD:-bps6500}
     volumes:
       - writable_data:/var/www/html/writable
+    networks:
+      - coolify
+      - meetingku-internal
+
+  meetingku-menara:
+    profiles: ["menara"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: app
+    image: ${APP_IMAGE:-meetingku-app}:${APP_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    command: ["php", "spark", "menara:scheduler"]
+    healthcheck:
+      disable: true
+    environment:
+      TZ: ${APP_TZ:-Asia/Makassar}
+      CI_ENVIRONMENT: production
+      database.default.hostname: ${DB_HOST:?Set DB_HOST in your environment}
+      database.default.database: ${DB_DATABASE:?Set DB_DATABASE in your environment}
+      database.default.username: ${DB_USERNAME:?Set DB_USERNAME in your environment}
+      database.default.password: ${DB_PASSWORD:?Set DB_PASSWORD in your environment}
+      database.default.DBDriver: ${DB_DRIVER:-Postgre}
+      database.default.port: ${DB_PORT:-5432}
+      database.default.schema: ${DB_SCHEMA:-public}
+      MENARA_URL: ${MENARA_URL:-https://menara.kaltarastats.id}
+      MENARA_API_KEY: ${MENARA_API_KEY:-}
     networks:
       - coolify
       - meetingku-internal

@@ -75,6 +75,8 @@ final class PegawaiControllerImportTest extends CIUnitTestCase
 
         $this->mockSession();
         $db = PegawaiTestDatabase::create();
+        $db->query("INSERT INTO pegawai (id,nama,nip,username,password,is_admin) VALUES (1,'Admin','000000000000000001','admin','hash',1)");
+        session()->set(['pegawai_id' => 1, 'access_version' => 0, 'password_fingerprint' => hash('sha256', 'hash')]);
         $db->query(<<<'SQL'
             CREATE TRIGGER reject_import_row BEFORE INSERT ON pegawai
             WHEN NEW.username = 'check-rejected'
@@ -96,6 +98,7 @@ final class PegawaiControllerImportTest extends CIUnitTestCase
 
         $employees = $db->table('pegawai')->select('username, is_admin')->orderBy('id')->get()->getResultArray();
         $this->assertSame([
+            ['username' => 'admin', 'is_admin' => 1],
             ['username' => 'baru-admin', 'is_admin' => 1],
             ['username' => 'baru-pegawai', 'is_admin' => 0],
         ], $employees);
@@ -105,6 +108,26 @@ final class PegawaiControllerImportTest extends CIUnitTestCase
             . "\nBaris 5: Data pegawai tidak dapat disimpan.",
             session()->getFlashdata('warning')
         );
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testImportStillRequiresLocalModeButIgnoresObsoleteCreationFlags(): void
+    {
+        $this->mockSession();
+        $db = PegawaiTestDatabase::create();
+        $db->query("INSERT INTO pegawai (id,nama,nip,username,password,is_admin) VALUES (1,'Admin','000000000000000001','admin','hash',1)");
+        session()->set(['pegawai_id' => 1, 'access_version' => 0, 'password_fingerprint' => hash('sha256', 'hash')]);
+        foreach ([[1, 0], [0, 1], [0, 0]] as [$enabled, $sync]) {
+            $db->table('sso_settings')->update([
+                'enabled' => $enabled, 'sync_identity' => $sync, 'emergency_pegawai_id' => 1, 'auto_create' => 1,
+            ]);
+            session()->set('auth_method', 'emergency');
+            $book = new Spreadsheet();
+            $this->addEmployee($book->getActiveSheet(), 2, 'pegawai_baru');
+            $this->import(new PegawaiModel($db), $this->workbookUpload($book));
+            $this->assertSame(($enabled || $sync) ? 0 : 1, $db->table('pegawai')->where('username', 'pegawai_baru')->countAllResults());
+        }
     }
 
     public function testRejectsRowsAfterLimitBeforeSavingAnyEmployee(): void

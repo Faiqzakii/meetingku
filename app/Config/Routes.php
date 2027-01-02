@@ -10,9 +10,14 @@ use CodeIgniter\Router\RouteCollection;
 $routes->get('healthz', 'HealthController::index');
 
 // Auth Routes
+$routes->get('login', 'AuthController::login');
 $routes->get('auth/login', 'AuthController::login');
 $routes->post('auth/login', 'AuthController::attemptLogin');
-$routes->get('auth/logout', 'AuthController::logout');
+$routes->get('sso/start', 'AuthController::start');
+$routes->get('sso/callback', 'AuthController::callback');
+$routes->post('logout', 'AuthController::logout', ['filter' => 'auth']);
+$routes->get('admin/sso', 'SsoController::index', ['filter' => ['auth', 'admin']]);
+$routes->post('admin/sso', 'SsoController::update', ['filter' => ['auth', 'admin']]);
 
 // Meeting Routes
 $routes->get('meeting/calendar', 'MeetingController::calendar');
@@ -22,6 +27,7 @@ $routes->post('meeting/create', 'MeetingController::create');
 $routes->get('meeting/edit/(:num)', 'MeetingController::edit/$1');
 $routes->post('meeting/update/(:num)', 'MeetingController::update/$1');
 $routes->post('meeting/delete/(:num)', 'MeetingController::delete/$1');
+$routes->post('meeting/transfer/(:num)', 'MeetingController::transfer/$1', ['filter' => ['auth', 'admin']]);
 $routes->post('meeting/status/(:num)', 'MeetingController::updateStatus/$1');
 $routes->post('meeting/send-zoom/(:num)', 'MeetingController::sendZoom/$1');
 $routes->post('meeting/refresh-zoom/(:num)', 'MeetingController::refreshZoom/$1');
@@ -32,6 +38,7 @@ $routes->get('zoom/start/(:any)', 'MeetingController::startHost/$1');
 
 // Pegawai Routes
 $routes->get('pegawai', 'PegawaiController::index');
+$routes->post('pegawai', 'PegawaiController::menara', ['filter' => ['auth', 'admin']]);
 $routes->post('pegawai/create', 'PegawaiController::create');
 $routes->get('pegawai/edit/(:num)', 'PegawaiController::edit/$1');
 $routes->put('pegawai/update/(:num)', 'PegawaiController::update/$1');

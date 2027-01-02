@@ -190,6 +190,40 @@ final class ImportMysqlDumpToPostgresTest extends CIUnitTestCase
             });
             $this->assertSame(2, (int) $pdo->query("SELECT COUNT(*) FROM {$schema}.fixture_pegawai")->fetchColumn());
 
+            $settings = "{$schema}.fixture_sso_settings";
+            $pdo->exec("CREATE TABLE {$settings} (emergency_pegawai_id BIGINT, enabled SMALLINT, auto_create SMALLINT, sync_identity SMALLINT)");
+            $pdo->exec("INSERT INTO {$settings} VALUES (20, 0, 0, 0)");
+            $pdo->exec("CREATE TABLE {$shadow}.fixture_sso_settings AS SELECT * FROM {$settings}");
+            $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (20, 0);\n", function (string $file) use ($command, $options, $pdo, $settings, $schema): void {
+                $params = $options + ['file' => $file, 'tables' => 'pegawai'];
+                $this->assertSame(EXIT_SUCCESS, $command->run($params + ['dry-run' => null]));
+                foreach (['20, 0, 0, 0', 'NULL, 1, 0, 0', 'NULL, 0, 1, 0', 'NULL, 0, 0, 1'] as $values) {
+                    $pdo->exec("UPDATE {$settings} SET (emergency_pegawai_id, enabled, auto_create, sync_identity) = ({$values})");
+                    $before = $pdo->query("SELECT * FROM {$settings}")->fetch();
+                    $this->resetStreamFilterBuffer();
+                    $this->assertSame(EXIT_ERROR, $command->run($params));
+                    $this->assertStringContainsString('emergency account', $this->getStreamFilterBuffer());
+                    $this->assertSame($before, $pdo->query("SELECT * FROM {$settings}")->fetch());
+                    $this->assertSame(['20:true', '21:false'], $pdo->query("SELECT id || ':' || aktif::text FROM {$schema}.fixture_pegawai ORDER BY id")->fetchAll(PDO::FETCH_COLUMN));
+                }
+            });
+            $pdo->exec("UPDATE {$settings} SET sync_identity = 0");
+            $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (20, 1), (21, 1);\n", function (string $file) use ($command, $options): void {
+                $this->assertSame(EXIT_SUCCESS, $command->run($options + ['file' => $file, 'tables' => 'pegawai']), $this->getStreamFilterBuffer());
+            });
+            $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (19, 1);\n", function (string $file) use ($command, $options, $pdo, $schema, $settings): void {
+                $params = ['file' => $file, 'tables' => 'pegawai', 'group' => $options['group']];
+                $pdo->exec("UPDATE {$settings} SET emergency_pegawai_id = 19");
+                $this->resetStreamFilterBuffer();
+                $this->assertSame(EXIT_ERROR, $command->run($params));
+                $this->assertStringContainsString('emergency account', $this->getStreamFilterBuffer());
+                $this->assertFalse($pdo->query("SELECT id FROM {$schema}.fixture_pegawai WHERE id = 19")->fetchColumn());
+                $pdo->exec("UPDATE {$settings} SET emergency_pegawai_id = 20, enabled = 1");
+                $this->assertSame(EXIT_SUCCESS, $command->run($params), $this->getStreamFilterBuffer());
+                $this->assertSame(19, (int) $pdo->query("SELECT id FROM {$schema}.fixture_pegawai WHERE id = 19")->fetchColumn());
+            });
+
+            $pdo->exec("UPDATE {$settings} SET emergency_pegawai_id = NULL, enabled = 0");
             $pdo->exec("CREATE TABLE {$schema}.untouched_child (id BIGINT REFERENCES {$schema}.fixture_pegawai(id))");
             $pdo->exec("INSERT INTO {$schema}.untouched_child VALUES (20)");
             $this->withDump("INSERT INTO pegawai (id, aktif) VALUES (99, 1);\n", function (string $file) use ($command, $options): void {
@@ -199,13 +233,14 @@ final class ImportMysqlDumpToPostgresTest extends CIUnitTestCase
             $this->assertSame(22, (int) $pdo->query("INSERT INTO {$schema}.fixture_pegawai DEFAULT VALUES RETURNING id")->fetchColumn());
             $this->assertSame(2, (int) $pdo->query("INSERT INTO {$shadow}.fixture_pegawai DEFAULT VALUES RETURNING id")->fetchColumn());
 
-            $pdo->exec("CREATE TABLE {$schema}.fixture_meeting (id BIGSERIAL PRIMARY KEY)");
+            $pdo->exec("UPDATE {$settings} SET emergency_pegawai_id = 20, enabled = 1");
+            $pdo->exec("CREATE TABLE {$schema}.fixture_meeting (id BIGSERIAL PRIMARY KEY, pegawai_id BIGINT)");
             $pdo->exec("INSERT INTO {$schema}.fixture_meeting (id) VALUES (9)");
             $pdo->exec("CREATE TABLE {$schema}.fixture_zoom_operations (meeting_id BIGINT)");
             $pdo->exec("CREATE TABLE {$shadow}.fixture_zoom_operations (meeting_id BIGINT)");
             $pdo->exec("INSERT INTO {$schema}.fixture_zoom_operations VALUES (9)");
             $pdo->exec("INSERT INTO {$shadow}.fixture_zoom_operations VALUES (9)");
-            $this->withDump("INSERT INTO meeting (id) VALUES (10);\n", function (string $file) use ($command, $options, $pdo, $schema): void {
+            $this->withDump("INSERT INTO meeting (id, pegawai_id) VALUES (10, 20);\n", function (string $file) use ($command, $options, $pdo, $schema): void {
                 $params = $options + ['file' => $file, 'tables' => 'meeting'];
                 $this->resetStreamFilterBuffer();
                 $this->assertSame(EXIT_ERROR, $command->run($params));
@@ -215,6 +250,28 @@ final class ImportMysqlDumpToPostgresTest extends CIUnitTestCase
                 $this->assertSame(EXIT_SUCCESS, $command->run($params), $this->getStreamFilterBuffer());
                 $this->assertSame(10, (int) $pdo->query("SELECT id FROM {$schema}.fixture_meeting")->fetchColumn());
             });
+
+            $pdo->exec("ALTER TABLE {$schema}.fixture_meeting ADD COLUMN created_by BIGINT, ADD COLUMN handover_history TEXT");
+            $this->withDump(<<<'SQL'
+                INSERT INTO meeting (`pegawai_id`, `id`) VALUES (21, 11), (NULL, 12);
+                INSERT INTO meeting (id, created_by, pegawai_id, handover_history) VALUES (13, 19, 21, '[{"from_id":19}]'), (14, NULL, 20, '[]');
+                INSERT INTO meeting (id, pegawai_id) VALUES (15, 20);
+                INSERT INTO meeting (id) VALUES (16);
+                SQL, function (string $file) use ($command, $options): void {
+                $this->assertSame(EXIT_SUCCESS, $command->run([
+                    'file' => $file, 'group' => $options['group'], 'tables' => 'meeting',
+                ]), $this->getStreamFilterBuffer());
+            });
+            $this->assertSame([
+                ['10', '20', null, null],
+                ['11', '21', '21', null],
+                ['12', null, null, null],
+                ['13', '21', '19', '[{"from_id":19}]'],
+                ['14', '20', null, '[]'],
+                ['15', '20', '20', null],
+                ['16', null, null, null],
+            ], $pdo->query("SELECT id::text, pegawai_id::text, created_by::text, handover_history
+                FROM {$schema}.fixture_meeting ORDER BY fixture_meeting.id")->fetchAll(PDO::FETCH_NUM));
         } finally {
             $pdo->exec("DROP SCHEMA IF EXISTS {$shadow} CASCADE");
             $pdo->exec("DROP SCHEMA {$schema} CASCADE");

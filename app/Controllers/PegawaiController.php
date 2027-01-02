@@ -2,9 +2,14 @@
 
 namespace App\Controllers;
 
+use App\Libraries\AccountAccess;
 use App\Libraries\EmployeeXlsxReader;
+use App\Libraries\MenaraDirectory;
+use App\Libraries\MenaraMembership;
 use App\Models\PegawaiModel;
 use CodeIgniter\Controller;
+use CodeIgniter\Database\Exceptions\DatabaseException;
+use DomainException;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
@@ -35,16 +40,64 @@ class PegawaiController extends Controller
         if (!session()->get('logged_in')) {
             return redirect()->to('auth/login');
         }
+        return $this->directory();
+    }
 
-        $data['pegawai'] = $this->pegawaiModel->findAll();
-        $data['isAdmin'] = $this->isAdmin();
+    public function menara()
+    {
+        $this->response->noCache();
+        if (!session('logged_in') || !$this->isAdmin()) {
+            return redirect()->to('auth/login');
+        }
+        try {
+            $search = (new MenaraMembership(db_connect()))->search($this->request->getPost('q'));
+        } catch (DomainException $e) {
+            return redirect()->to('/pegawai')->withCookies()->with('error', $e->getMessage());
+        } catch (DatabaseException|\RuntimeException) {
+            return redirect()->to('/pegawai')->withCookies()->with('error', 'Pencarian Menara gagal. Coba lagi nanti.');
+        }
+        return $this->directory($search);
+    }
+
+    private function directory(?array $menaraSearch = null): string
+    {
+        $db = db_connect();
+        $settings = (new AccountAccess($db))->settings();
+        $admin = $this->isAdmin();
+        $data = [
+            'pageTitle' => $admin ? 'Manajemen Pengguna' : 'Pegawai',
+            'isAdmin' => $admin,
+            'pegawai' => $this->pegawaiModel->directory($admin, $settings),
+            'manual' => $admin && $this->pegawaiModel->manualCreationAllowed($settings),
+        ];
+        if ($admin) {
+            $data['menaraSearch'] = $menaraSearch;
+            $data['emergencyId'] = (int) $settings['emergency_pegawai_id'];
+            $data['actorId'] = (int) session()->get('pegawai_id');
+            $data['ssoEnabled'] = (bool) $settings['enabled'];
+            $data['sync'] = (new MenaraDirectory($db))->activity();
+        }
         return view('pegawai/index', $data);
+    }
+
+    private function manualDisabled()
+    {
+        return redirect()->to('/pegawai')->withCookies()->with('error', PegawaiModel::MANUAL_DISABLED);
+    }
+
+    private function protectedAccount()
+    {
+        return redirect()->to('/pegawai')->with('error', 'Ganti admin darurat di Pengaturan SSO sebelum mengubah atau menghapus akun ini.');
     }
 
     public function create()
     {
         if (!session()->get('logged_in') || !$this->isAdmin()) {
             return redirect()->to('auth/login');
+        }
+
+        if (!$this->pegawaiModel->manualCreationAllowed()) {
+            return $this->manualDisabled();
         }
 
         $data = [
@@ -59,9 +112,11 @@ class PegawaiController extends Controller
         ];
 
         if ($this->pegawaiModel->insert($data) === false) {
-            return redirect()->back()
-                ->with('errors', $this->pegawaiModel->errors())
-                ->withInput();
+            $errors = $this->pegawaiModel->errors();
+            if (isset($errors['mode'])) {
+                return $this->manualDisabled();
+            }
+            return redirect()->back()->withCookies()->with('errors', $errors ?: ['Data pegawai tidak dapat disimpan.']);
         }
 
         return redirect()->to('/pegawai')->with('success', 'Pegawai berhasil ditambahkan');
@@ -77,7 +132,14 @@ class PegawaiController extends Controller
         if (!$data['pegawai']) {
             return redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan');
         }
+        $settings = (new AccountAccess(db_connect()))->settings();
+        if ((int) $settings['emergency_pegawai_id'] === (int) $id) {
+            return $this->protectedAccount();
+        }
+        $data['pageTitle'] = 'Edit pengguna';
+        $data += $this->pegawaiModel->editPermissions($data['pegawai']);
         $data['revision'] = PegawaiModel::revision($data['pegawai']);
+        unset($data['pegawai']['password']);
 
         return view('pegawai/edit', $data);
     }
@@ -90,7 +152,10 @@ class PegawaiController extends Controller
 
         $input = $this->request->getPost();
         $revision = $input['revision'] ?? '';
-        $data = array_intersect_key($input, array_flip(['nama', 'nip', 'username', 'no_hp', 'is_admin', 'password']));
+        $data = array_intersect_key($input, array_flip([
+            'nama', 'nip', 'username', 'no_hp', 'is_admin', 'password',
+            'confirm_admin',
+        ]));
         if (($data['password'] ?? '') === '') {
             unset($data['password']);
         }
@@ -99,14 +164,18 @@ class PegawaiController extends Controller
         $edit = '/pegawai/edit/' . (int) $id;
 
         return match ($result) {
-            'updated' => redirect()->to('/pegawai')->with('success', 'Pegawai berhasil diupdate'),
+            'emergency' => $this->protectedAccount(),
+            'updated' => redirect()->to('/pegawai')->with('success', 'Perubahan pengguna tersimpan.'),
+            'identity' => redirect()->to($edit)->with('errors', ['nama' => 'Nama dan NIP tidak dapat diubah di MeetingKu untuk akun ini.']),
+            'credentials' => redirect()->to($edit)->with('errors', ['username' => 'Username dan kata sandi lokal tidak dapat diubah untuk akun ini.']),
+            'revoked' => redirect()->to($edit)->with('errors', ['is_admin' => 'Akun nonaktif tidak dapat dijadikan admin. Periksa status Menara dan blokir manual.']),
             'unchanged' => redirect()->to('/pegawai')->with('success', 'Tidak ada perubahan pada data pegawai'),
             'missing' => redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan'),
             'stale' => redirect()->to($edit)
                 ->with('errors', ['revision' => 'Data pegawai sudah berubah. Periksa data terbaru sebelum menyimpan kembali.']),
             'invalid' => redirect()->to($edit)
                 ->with('errors', $this->pegawaiModel->errors())
-                ->withInput(),
+                ->with('_ci_old_input', ['post' => array_diff_key($input, ['password' => true])]),
             default => redirect()->to($edit)->with('errors', ['save' => 'Data pegawai tidak dapat disimpan.']),
         };
     }
@@ -118,6 +187,8 @@ class PegawaiController extends Controller
         }
 
         return match ($this->pegawaiModel->deleteWithoutActiveBookings((int) $id)) {
+            'emergency' => $this->protectedAccount(),
+            'managed' => redirect()->to('/pegawai')->with('error', 'Akun ini tidak dapat dihapus. Blokir aksesnya di Manajemen Pengguna.'),
             'deleted' => redirect()->to('/pegawai')->with('success', 'Pegawai berhasil dihapus'),
             'missing' => redirect()->to('/pegawai')->with('error', 'Pegawai tidak ditemukan'),
             'bookings' => redirect()->to('/pegawai')->with(
@@ -235,7 +306,12 @@ class PegawaiController extends Controller
                 ];
 
                 if ($this->pegawaiModel->insert($data) === false) {
-                    $rowError = implode(', ', $this->pegawaiModel->errors()) ?: 'Data pegawai tidak dapat disimpan.';
+                    $issues = $this->pegawaiModel->errors();
+                    if (isset($issues['mode'])) {
+                        return redirect()->to('/pegawai')->withCookies()->with('warning',
+                            "Impor berhenti di baris $rowNumber. $successCount pegawai tersimpan. " . $issues['mode']);
+                    }
+                    $rowError = implode(', ', $issues) ?: 'Data pegawai tidak dapat disimpan.';
                     $errors[] = "Baris $rowNumber: $rowError";
                 } else {
                     $successCount++;
@@ -294,6 +370,13 @@ class PegawaiController extends Controller
 
     public function downloadTemplate()
     {
+        if (!session()->get('logged_in') || !$this->isAdmin()) {
+            return redirect()->to('auth/login');
+        }
+        if (!$this->pegawaiModel->manualCreationAllowed()) {
+            return $this->manualDisabled();
+        }
+
         $spreadsheet = new Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
         

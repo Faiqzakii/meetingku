@@ -16,6 +16,11 @@ final class MeetingNotice
 
     public static function revision(array $meeting, string $kind = ''): string
     {
+        if ($kind === 'meeting_handover') {
+            return hash('sha256', serialize([
+                $kind, (string) $meeting['id'], (string) $meeting['pegawai_id'], $meeting['handover_history'],
+            ]));
+        }
         if ($kind === 'meeting_zoom_link') {
             return hash('sha256', (string) ($meeting['zoom_join_url'] ?? ''));
         }
@@ -32,14 +37,16 @@ final class MeetingNotice
             return false;
         }
 
-        // Older edit notices included the approval status in their revision.
-        foreach (['pending', 'approved'] as $status) {
-            if (hash_equals(self::bookingRevision(array_replace($meeting, ['status' => $status]), true, false), $revision)) {
-                return true;
-            }
-        }
+        return in_array($revision, self::legacyEditRevisions($meeting), true);
+    }
 
-        return false;
+    public static function legacyEditRevisions(array $meeting): array
+    {
+        // Older edit notices included the approval status in their revision.
+        return [
+            self::bookingRevision(array_replace($meeting, ['status' => 'pending']), true, false),
+            self::bookingRevision(array_replace($meeting, ['status' => 'approved']), true, false),
+        ];
     }
 
     private static function bookingRevision(array $meeting, bool $includeStatus, bool $includeZoom): string
@@ -57,11 +64,19 @@ final class MeetingNotice
         foreach ($fields as $field) {
             $values[] = isset($meeting[$field]) ? (string) $meeting[$field] : null;
         }
-        $facilities = self::facilities($meeting['fasilitas'] ?? null);
+        // Queued revisions predate list-only display and include string values from JSON objects.
+        $decoded = json_decode($meeting['fasilitas'] ?? '[]', true);
+        $facilities = is_array($decoded) ? array_filter($decoded, 'is_string') : [];
         sort($facilities, SORT_STRING);
         $values[] = $facilities;
 
         return hash('sha256', serialize($values));
+    }
+
+    public static function handoverMessage(array $meeting): string
+    {
+        return "*[Meetingku]*\nAnda menjadi penanggung jawab meeting. Periksa jadwal dan tautan terbaru di MeetingKu.\n\n"
+            . '*Nama Kegiatan*: ' . $meeting['nama_keg'];
     }
 
     public static function zoomLinkMessage(array $meeting): string
@@ -103,9 +118,9 @@ final class MeetingNotice
         return date('Y-m-d H:i:s', max($now, $hMinusTwo));
     }
 
-    private static function facilities(?string $value): array
+    public static function facilities(?string $value): array
     {
-        $facilities = json_decode($value ?? '[]', true);
+        $facilities = json_decode($value ?? '[]');
 
         return is_array($facilities) ? array_values(array_filter($facilities, 'is_string')) : [];
     }

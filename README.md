@@ -22,7 +22,7 @@ MeetingKu adalah aplikasi manajemen rapat berbasis CodeIgniter 4 untuk menjadwal
 ## Struktur Penting
 
 - `app/Controllers`, `app/Models`, `app/Views` — kode aplikasi utama.
-- `app/Commands` — worker dan scheduler WhatsApp.
+- `app/Commands` — worker dan scheduler WhatsApp, sinkronisasi dan penautan Menara.
 - `app/Database/Migrations` — migrasi skema dan data aplikasi.
 - `docker/`, `Dockerfile`, `docker-compose.yml` — deploy container.
 - `writable/` — runtime logs/cache/session/uploads; tidak untuk commit.
@@ -70,11 +70,158 @@ MeetingKu adalah aplikasi manajemen rapat berbasis CodeIgniter 4 untuk menjadwal
 
    Buka `http://localhost:8080`.
 
+### Membuat dan mengedit rapat
+
+Jika penyimpanan gagal, perbaiki isian pada formulir yang sama. Saat beberapa tab terbuka, isian edit tidak berpindah ke rapat lain atau ke **Buat meeting**. Jika rapat sudah berubah, periksa data terbaru sebelum mengedit lagi.
+
+Setelah mengubah status, Anda kembali ke kalender atau daftar dengan tanggal, filter dan halaman yang tadi dibuka. Saat admin menyetujui rapat **Online** atau **Hybrid**, pilihan **Kirim Zoom** dan **Tautan manual** tetap muncul meski rapat sudah keluar dari daftar **Menunggu**. Jika pengalihan gagal, periksa pesan di halaman edit rapat yang sama, bukan di tab lain.
+
+Jika pilihan fasilitas tidak valid, pilih kembali fasilitas dan isi **Lainnya** dengan teks. Rapat tidak disimpan dan notifikasi WhatsApp tidak dikirim sampai isian valid. Pada rapat lama, daftar hanya menampilkan fasilitas yang berupa teks.
+
 ### Agenda Ruangan
 
 Di Kalender, memilih ruangan langsung memperbarui filter. Untuk mendapatkan tautan agenda, buka **Ruangan → Agenda** saat login. Tautan `/ruangan/{id}/meetings` bisa dibagikan dan dibuka tanpa login; jika tidak menyertakan `?date=YYYY-MM-DD`, agenda menampilkan tanggal hari ini.
 
 Pengunjung hanya melihat rapat yang disetujui, tanpa nama pemohon. Pegawai yang sudah login melihat semua status. Tambah, edit, dan hapus ruangan tetap khusus admin.
+
+## Accounts SSO dan Menara
+
+**Daftar pengguna tetap milik MeetingKu.** Menara menjadi referensi untuk pencarian, pemeriksaan status dan pembaruan identitas opsional. Sinkronisasi maupun login tidak membuat atau menautkan akun. Admin memilih pegawai satu per satu di **Manajemen Pengguna → Tambah dari Menara**. Akun lama tetap ada, termasuk akun yang pernah dibuat otomatis.
+
+Pada instalasi baru, SSO dan pembaruan identitas otomatis nonaktif. Accounts memeriksa identitas melalui Google. **Peran selalu ditetapkan di MeetingKu**, tidak pernah diimpor dari Accounts atau Menara. Kata sandi, kontak WhatsApp, preferensi dan blokir manual tetap dikelola di MeetingKu.
+
+Saat SSO aktif, hanya admin darurat yang bisa masuk dengan kata sandi MeetingKu. Saat SSO nonaktif, akun lokal dapat memakai kata sandi, tetapi akun khusus SSO tidak bisa masuk. Perubahan metode login dapat mengakhiri sesi.
+
+Akun yang sudah ditautkan harus aktif di MeetingKu dan berstatus `AKTIF` atau `CUTI` tanpa tanda terhapus di Menara, **termasuk saat SSO dimatikan**. Akun lokal yang dinonaktifkan admin tetap nonaktif. Periksa dampaknya sebelum menautkan akun.
+
+### Persiapan dan migrasi
+
+1. Uji pemulihan cadangan di lingkungan terpisah. Gunakan PHP 8.2 atau lebih baru dengan cURL, OpenSSL, mbstring dan CA tepercaya. Pastikan tabel `pegawai` memakai InnoDB di MySQL/MariaDB. Periksa `php spark migrate:status` dan panduan di bawah untuk migrasi lama yang tertunda.
+2. Tutup akses, hentikan semua penulis termasuk aplikasi, worker, kedua scheduler dan proses CLI, lalu cadangkan seluruh skema dan data. Bangun image baru. **Selesaikan migrasi sebelum menyalakan kembali layanan**, termasuk jika SSO tidak digunakan. Setelah `AddAccountsSso`, `AutomateMenara` dan `AddMeetingOwnershipHistory` (pemilik saat migrasi menjadi pembuat awal), jalankan `DisableMenaraAutoCreation`. Migrasi data ini mematikan pembuatan otomatis dan menghapus pilihan unit lama tanpa mengubah akun, tautan, peran, status akses atau pilihan pembaruan identitas. Jangan jalankan aplikasi atau penjadwal lama bersama versi baru. Jika migrasi gagal, jangan lanjutkan ke `up`.
+
+   ```bash
+   docker compose build
+   docker compose run --rm --no-deps meetingku-app php spark migrate
+   docker compose up -d --force-recreate reverse-proxy meetingku-app meetingku-worker meetingku-scheduler
+   ```
+
+3. Uji login, kalender, CRUD, Zoom, WhatsApp dan `/healthz`. Jika tidak memakai Menara, cukup jalankan keempat service utama. Jika sudah memakai Menara, buat ulang juga `meetingku-menara` dari image baru setelah migrasi, meskipun SSO dimatikan. Jangan menyalin rahasia layanan ke profil lain atau membagikan keluaran konfigurasi Compose yang sudah berisi nilainya.
+4. Sebelum menautkan akun atau mengaktifkan otomatisasi, siapkan satu admin lokal aktif tanpa tautan. Gunakan kata sandi acak (20–72 byte) dan simpan di pengelola kata sandi. Di **Pengaturan SSO** (`/admin/sso`), tetapkan admin darurat dan konfirmasi kata sandi akun itu. Uji login darurat, periksa catatan setiap penggunaannya, dan ulangi pengujian **setiap tiga bulan**. Tetapkan pengganti sebelum mengubah akun yang dilindungi.
+
+### Pendaftaran dan rahasia server
+
+Gunakan satu domain HTTPS di root, tanpa subfolder. Saat siap diuji, kirim nama **MeetingKu**, client ID tetap (contoh `meetingku`), halaman login `https://meeting.kaltarastats.id/login` dan callback `https://meeting.kaltarastats.id/sso/callback` kepada admin Accounts. Ganti host pada kedua URL sesuai deployment. Protokol, domain dan path callback harus persis sama, tanpa garis miring tambahan. Pastikan URL kembali setelah logout adalah `https://meeting.kaltarastats.id/login?logged_out=1`.
+
+```ini
+APP_BASE_URL=https://meeting.kaltarastats.id
+ACCOUNTS_URL=https://accounts.kaltarastats.id
+ACCOUNTS_CLIENT_ID=meetingku
+MENARA_URL=https://menara.kaltarastats.id
+```
+
+Untuk instalasi tanpa Compose, gunakan `app.baseURL` sebagai pengganti `APP_BASE_URL`. Simpan `ACCOUNTS_CLIENT_SECRET` yang hanya tampil sekali melalui kanal aman di runtime web. Minta `MENARA_API_KEY` dengan izin `pegawai:read` ke admin Menara dan pasang hanya pada runtime sinkronisasi. Gunakan secret platform, bukan argumen command, Git, email, chat, kode browser atau build image. Jika bocor, minta secret/kunci baru dan cabut yang lama. Recreate service terkait setelah konfigurasi berubah.
+
+Pastikan cookie sesi `Secure`, `HttpOnly`, `SameSite=Lax`, jam server akurat dan HTTPS diteruskan oleh proxy tepercaya. Matikan debug di deployment. Atur juga proxy luar, termasuk Traefik/Coolify, APM dan log agar tidak menyimpan query callback, header `Referer`, `Authorization`, cookie, token, URL logout berisi token atau data pribadi. Batasi akses dan masa simpan salinan direktori, log dan backup.
+
+### Memuat data dan menautkan akun
+
+`menara:sync` hanya menerima tiga bentuk: tanpa opsi, `--snapshot` atau `--snapshot --skip-history`. Tulis opsi tanpa nilai. Argumen tambahan seperti `--snapshot false` dan `--snapshot 0` ditolak. Untuk sinkronisasi biasa, hilangkan `--snapshot`.
+
+Jalankan dari host tepercaya dengan konfigurasi deployment. Subcommand setelah `php spark` juga bisa dijalankan langsung tanpa Docker.
+
+```bash
+docker compose --profile menara run --rm --no-deps meetingku-menara php spark menara:sync --snapshot
+docker compose --profile menara run --rm --no-deps meetingku-menara php spark menara:link
+```
+
+`menara:link` hanya menghitung calon tautan setelah snapshot dan memberi peringatan bila penautan belum aman. **Opsional:** gunakan `--apply` sekali, tanpa nilai atau argumen lain, untuk menautkan semua pasangan yang sudah ditinjau. `--apply false` dan `--apply 0` ditolak, bukan simulasi. Perintah ini tidak membuat pengguna. Untuk memilih satu per satu, lewati baris pertama di bawah. Siapkan cadangan dan admin darurat, lalu aktifkan penjadwal:
+
+```bash
+docker compose --profile menara run --rm --no-deps meetingku-menara php spark menara:link --apply
+docker compose --profile menara up -d --build meetingku-menara
+```
+
+**Sebelum mengaktifkan SSO, menambah atau menautkan akun (termasuk `--apply`), atau mengganti ID**, pastikan admin darurat aktif tanpa tautan, cursor valid, snapshot lengkap berusia maksimal 36 jam dan sinkronisasi terakhir tercatat berhasil dalam 30 menit terakhir. Jika proses masih berjalan, gagal, hanya selesai sebagian atau permintaan tertunda lebih dari 10 menit, tindakan tersebut ditolak. Periksa riwayat di **Pengaturan SSO**, atasi kegagalan dan pilih **Minta sinkronisasi** bila perlu. Admin darurat tetap bisa masuk dan menonaktifkan SSO saat sinkronisasi bermasalah.
+
+Hanya akun aktif selain admin darurat dan pegawai Menara `AKTIF` atau `CUTI` yang belum tertaut dan tidak terhapus yang bisa dipasangkan. NIP harus **persis sama, terdiri dari 18 digit (0–9), dan unik di kedua sistem**. Jika data tidak cocok, perbaiki di sumbernya. Saat login, hanya `menara_id` yang dicocokkan, peka huruf besar/kecil. `sub` dapat berubah.
+
+Di **Pengaturan SSO → Tautan dan akses pegawai → Periksa tautan**, cocokkan nama, ID, username, NIP, peran dan penangguhan admin. Pilih **Hubungkan akun** dari halaman pengaturan terakhir dalam 10 menit. Jika identitas, hak akses, pengaturan atau sinkronisasi berubah, atau Anda membuka halaman pengaturan lain, muat ulang dan periksa kembali sebelum mengonfirmasi.
+
+### Memilih pegawai dari Menara
+
+1. Pencarian memakai salinan lokal, bukan permintaan langsung ke Menara. Periksa [syarat sinkronisasi dan penautan](#memuat-data-dan-menautkan-akun) sebelum memilih pegawai.
+2. Di **Manajemen Pengguna → Tambah dari Menara**, masukkan bagian nama atau NIP (3–100 karakter). Huruf besar dan kecil pada nama dianggap sama. Jika hasil melebihi 20, perinci pencarian. Cocokkan nama, empat digit terakhir NIP, unit, status dan ID Menara sebelum mengonfirmasi.
+3. Untuk pegawai baru, pilih **Pilih untuk menambah → Tambah pegawai**. Pegawai harus berstatus `AKTIF` atau `CUTI`, tidak terhapus, memiliki nama serta NIP unik 18 digit tanpa konflik. Akun tertaut khusus SSO memakai NIP sebagai username dan peran **Pegawai**. Akun dapat disiapkan saat SSO nonaktif, tetapi baru bisa masuk setelah SSO aktif.
+4. Bila NIP cocok dengan akun lokal, pilih **Pilih untuk menautkan**, periksa nama, username dan peran, lalu **Tautkan akun**. Tautan mempertahankan akun dan perannya, termasuk hak admin. Jika ragu, pilih **Batal**. Jika data berubah, ulangi pencarian. Untuk konflik atau penggantian ID, gunakan **Pengaturan SSO → Konflik data** atau **Tautan dan akses pegawai**.
+
+### Pembaruan identitas opsional
+
+Di **Pengaturan SSO → Pembaruan identitas otomatis**, centang pembaruan nama dan NIP untuk seluruh akun tertaut, lalu pilih **Simulasikan perubahan**. Periksa jumlah dan konflik sebelum memilih **Terapkan pilihan simulasi**. Jika data berubah, ulangi simulasi. Aktivasi meminta sinkronisasi berikutnya. Periksa riwayat dan daftar pengguna. **Matikan pembaruan identitas** tidak membatalkan perubahan terdahulu atau menghentikan pemeriksaan status.
+
+### Jadwal dan pemulihan data
+
+Di Coolify, aktifkan profil Compose `menara` (`COMPOSE_PROFILES=menara` pada proses Compose) untuk deployment berikutnya. Jalankan satu `meetingku-menara` selain empat service utama. Tanpa Compose, jalankan `php spark menara:scheduler` dengan pengawas proses terpisah. Jangan mengganti scheduler WhatsApp. Verifikasi service berjalan dan waktu sinkronisasi terus maju. `/healthz` tidak memeriksa Accounts atau Menara.
+
+- Tanpa cursor, `menara:sync` memuat snapshot penuh. Scheduler mengambil perubahan setiap 10 menit dan memuat snapshot harian mulai pukul 02:35 WITA, termasuk jika proses baru hidup setelah jadwal. Perubahan status di sumber baru berlaku di MeetingKu setelah tersalin. Kegagalan sinkronisasi bisa memperpanjang jeda. Bila mendesak, nonaktifkan akun di MeetingKu segera.
+- Setiap halaman perubahan tersimpan bersama cursor. Saat snapshot harian, penjadwal membaca riwayat sejak cursor sebelumnya untuk mendeteksi pegawai yang keluar lalu kembali. Sebelum memperbarui akun tertaut, sinkronisasi melengkapi status, NIP, nama dan kode unit yang tidak dikirim dalam snapshot dengan nilai terakhir masing-masing di riwayat. Jika keduanya tidak mengirim suatu kolom, nilai lama tetap berlaku. Nilai `null` mengosongkan kolom. Pada pemuatan awal direktori kosong, pegawai tanpa status belum mendapat akses.
+- Menara harus mengirim `data` berupa daftar. Jika Menara mengirim objek, termasuk `{}`, sinkronisasi gagal dan cursor tetap di halaman terakhir yang berhasil disimpan. Daftar kosong `[]` sah untuk halaman perubahan.
+- Jika gagal, periksa kunci, izin, jaringan dan TLS, lalu jalankan kembali `php spark menara:sync`. Snapshot kosong, tidak lengkap, berulang, atau kehilangan lebih dari separuh pegawai yang belum terhapus ditolak. Hubungi admin Menara, jangan kosongkan tabel. Pegawai yang hilang dari snapshot valid ditandai terhapus, bukan dihapus permanen.
+- Jalankan `php spark menara:sync --snapshot` dari runtime Menara untuk memuat ulang direktori. Jika ada ID lokal yang tidak muncul atau ada kolom yang tidak dikirim, snapshot manual memerlukan riwayat dari cursor lama. Perubahan pada pegawai yang hilang atau terhapus tetap disimpan tanpa mengaktifkannya kembali.
+- Sinkronisasi menyimpan cursor snapshot. Jika riwayat yang melengkapi data berakhir di cursor berbeda, MeetingKu membaca ulang seluruh perubahan sejak snapshot sebelum memperbarui akun tertaut. Dalam hal ini, snapshot dan perubahan lanjutan disimpan bersama cursor terakhir perubahan tersebut. Jika rekonsiliasi gagal, direktori dan cursor tidak berubah.
+- **Jika cursor tidak valid**, jangan kosongkan cursor. Tutup akses dan hentikan penjadwal. Minta snapshot lengkap (`status`, `nip`, `namaLengkap`, `unitKerja.code`), dengan `null` eksplisit untuk nilai kosong (`unitKerja: null` juga diterima). Status `null` menolak akses. Jika semua ID lokal tercantum, `--snapshot` manual dengan data lengkap melewati riwayat.
+- Jika ada ID lokal yang tidak tercantum dan riwayat tidak dapat dipulihkan, matikan pembaruan identitas otomatis lalu jalankan `php spark menara:sync --snapshot --skip-history`. Setiap baris tetap harus lengkap. ID yang hilang ditandai terhapus, tetapi status, NIP, nama dan unit lama tetap tersimpan dan bisa kedaluwarsa. Cocokkan keempatnya dengan admin Menara sebelum menautkan akun, mengaktifkan otomatisasi atau memproses kepulangan pegawai dengan data parsial. Setiap kali melewati riwayat, tinjau pegawai yang sempat keluar lalu kembali, cabut sesi dan hak admin yang tidak lagi sah, lalu periksa antrean pribadi dan kepemilikan rapat sebelum membuka akses.
+
+### Pegawai keluar dan kembali
+
+Saat sinkronisasi mencatat pegawai keluar dari status yang diizinkan atau terhapus, akses akun tertaut dicabut, sesi lama tidak berlaku lagi dan pesan pribadi `pending` untuk pegawai itu dibatalkan. Jika pegawai kembali memenuhi syarat, blokir manual tetap berlaku. Hak admin yang ditangguhkan tidak pulih otomatis. Setelah memeriksa kewenangan pegawai, admin MeetingKu harus mengonfirmasi ulang hak tersebut di **Manajemen Pengguna → Edit**.
+
+Jika pegawai kembali dengan **ID Menara berbeda**, sinkronisasi dan CLI tidak mengganti tautan lama. Setelah sinkronisasi, pastikan admin darurat masih aktif dan belum tertaut. Di **Pengaturan SSO → Tautan dan akses pegawai → Ganti ID Menara**, periksa akun lokal serta kedua ID, lalu ketik ulang NIP. NIP 18 digit harus sama pada ketiganya dan unik di MeetingKu. ID lama harus terhapus atau berstatus `PENSIUN`, `PINDAH` atau `NON_AKTIF`, dan hanya boleh ada satu ID aktif pengganti yang belum tertaut. Jika status tidak jelas, periksa dengan admin Menara.
+
+Penggantian mempertahankan akun, blokir manual dan riwayat rapat. Sesi lama berakhir dan pesan pribadi yang masih menunggu dibatalkan. Konfirmasi ulang hak admin secara terpisah jika masih diperlukan. Di **Konflik data**, periksa catatan terkait dan pilih **Tandai selesai**. Jangan melepas tautan untuk mengganti ID. Selama riwayat ID lama masih memakai NIP yang sama, tautan yang sengaja dilepas tidak dapat dipasang lagi lewat **Hubungkan akun** atau CLI.
+
+MeetingKu memeriksa ulang sesi dan kewenangan saat menyimpan perubahan rapat atau ruangan. Setelah hak admin dicabut, permintaan lama ditolak. Pemilik yang masih aktif tetap dapat mengelola rapatnya dengan sesi baru. Daftar pengalihan memakai aturan status yang sama dengan login: hanya `AKTIF` dan `CUTI` dengan ejaan dan huruf besar yang persis sama.
+
+Rapat tidak otomatis dihapus atau dialihkan. Untuk rapat mendatang yang pemiliknya tidak bisa mengakses MeetingKu, buka **Semua kegiatan → Tinjau rapat yang perlu dialihkan** (`/meeting/all?handover=1`), pilih **Alihkan**, pilih pegawai yang bisa mengakses aplikasi selain admin darurat, lalu klik **Alihkan meeting**. Periksa pembuat dan riwayat pengalihan di halaman edit.
+
+Pengalihan mengganti token host yang sudah ada, termasuk untuk tautan Zoom manual. Pengumuman perubahan yang masih sesuai tetap mengantre di grup dengan jadwal percobaan yang sama. Jika WhatsApp aktif dan nomor penerima tersedia, pemberitahuan pribadi mengarahkan penanggung jawab baru ke jadwal dan tautan terbaru di MeetingKu. Worker memeriksa kembali pemilik, status rapat, riwayat pengalihan serta nomor penerima dan memakai nama kegiatan terkini saat mengirim.
+
+### Uji sebelum mengaktifkan SSO
+
+Siapkan HTTPS dan konfigurasi Accounts, penuhi [syarat sinkronisasi dan admin darurat](#memuat-data-dan-menautkan-akun), dan pastikan minimal satu akun tertaut memenuhi syarat. Periksa seluruh akun yang memerlukan akses. Aktifkan sakelar **Pengaturan SSO** di lingkungan uji terlebih dahulu.
+
+- Uji dengan penyedia asli dan akun uji berizin. Pastikan **ID token terverifikasi benar-benar memuat `menara_id`** meskipun klaim itu tidak tercantum di discovery. Jangan salin token ke layanan lain atau log. Tautan Google pertama dengan NIP dan kode WhatsApp dilakukan di Accounts.
+- Uji login melalui `/login`, peran lokal, penolakan login yang dibatalkan, akun tidak tertaut atau nonaktif tanpa akun baru, dan penghapusan di Menara. Pastikan perubahan dan snapshot terjadwal berhasil.
+- Nonaktifkan akun yang sedang login. Pastikan akses berakhir paling lambat satu menit setelah status lokal berubah dan sesi SSO berakhir maksimal 12 jam sejak login meski terus digunakan. Logout harus kembali ke `/login?logged_out=1` tanpa login ulang otomatis.
+- Matikan SSO tanpa rilis, uji admin darurat dan login lokal, lalu periksa log untuk memastikan rahasia tidak tercatat. Aktifkan di deployment tujuan hanya setelah seluruh uji lulus.
+
+**Pemulihan:** jika Accounts bermasalah, masuk sebagai admin darurat dan nonaktifkan SSO. Pertahankan sinkronisasi untuk akun tertaut. Jika nama atau NIP berubah keliru, pilih **Matikan pembaruan identitas** dan tinjau akun yang sudah berubah.
+
+**Rollback versi:** nonaktifkan profil Menara dan ikuti [pemulihan database](#pemulihan-database) dari langkah pertama, termasuk rotasi token host **sebelum membuka akses**. Membalik `DisableMenaraAutoCreation` tidak mengaktifkan kembali pembuatan akun, tetapi cadangan lama bisa memuat pengaturan aktif. Bila kolomnya ada, pastikan `auto_create=0` dan `provision_unit=NULL` sebelum menjalankan aplikasi atau sinkronisasi versi lama. Jangan hapus volume.
+
+Jangan hanya membalik migrasi. Jika perlu menurunkan skema, selesaikan semua penangguhan admin di versi baru **sebelum memulai rollback**. Di **Manajemen Pengguna → Edit**, pilih **Pegawai** untuk melepas hak, atau konfirmasi ulang hanya untuk pegawai aktif yang masih berwenang. Jangan sekadar menghapus tanda penangguhan. `AutomateMenara` menolak dibalik selama hak admin masih ditangguhkan karena versi lama akan mengaktifkannya kembali.
+
+- Pembalikan `AddMeetingOwnershipHistory` menghapus pembuat dan riwayat tanpa mengembalikan pemilik lama. Migrasi ini dapat terlanjur dibalik sebelum `AutomateMenara` menolak rollback.
+- Pembalikan `AutomateMenara` menghapus riwayat sinkronisasi, pengaturan otomatisasi, penanda khusus SSO, versi akses dan penangguhan admin, tetapi tidak membatalkan pembuatan akun, perubahan identitas atau pembatalan pesan.
+- Pembalikan `AddAccountsSso` juga menghapus tautan, status aktif, direktori, pengaturan, konflik dan catatan autentikasi.
+
+## Pemulihan database
+
+Cadangan sebelum pengalihan rapat dapat menghidupkan kembali tautan host pemilik lama. Siapa pun yang menyimpan tautan itu bisa memakainya tanpa sesi jika syarat rapat terpenuhi. **Mencabut sesi atau menjalankan ulang migrasi saja tidak cukup.** Ikuti langkah ini setiap kali memulihkan data rapat, termasuk saat rollback dan impor.
+
+1. Tutup akses termasuk `/zoom/start/`. Hentikan semua penulis, cron, penjadwal, sinkronisasi Menara, worker dan pengiriman ke penyedia di semua replika. Cegah restart otomatis. Simpan cadangan terakhir beserta riwayat pengalihan, operasi Zoom dan bukti kirim. Pulihkan data di lingkungan tertutup. Jangan jalankan layanan versi lama dulu.
+2. Dari host tepercaya, jalankan **hanya Spark** dari image pemulihan yang memuat perintah di bawah, dengan PHP ≥8.2, dependensi terkunci dan driver yang sesuai (`pgsql` untuk PostgreSQL, `mysqli` untuk MySQL/MariaDB). Image Docker bawaan memakai PostgreSQL. Gunakan grup database aktif yang sama untuk **semua perintah**, tanpa failover. Periksa database, prefix dan skema PostgreSQL secara eksplisit. Matikan debug dan pencatatan parameter SQL. Jangan berikan kredensial penyedia atau simpan keluaran sensitif.
+3. Tahan pesan sebelum menyalakan layanan apa pun. Pada skema dengan `HardenWaQueue`, jalankan `php spark wa:queue-hold`. Ini memindahkan `pending` dan `processing` ke `needs_review`. Pastikan tidak ada baris aktif tersisa. Jika skema lama belum mendukungnya, pertahankan karantina dengan memblokir worker dan pengiriman. Jangan memaksakan migrasi pada target rollback. Gunakan alat yang cocok dengan skema untuk rekonsiliasi manual atau lakukan upgrade terpisah sebelum memulai worker.
+4. Setelah pemuatan data dan migrasi target terakhir, jalankan simulasi. Rotasi hanya memerlukan `meeting.id` dan `meeting.start_token` (64 karakter, InnoDB pada MySQL/MariaDB), tanpa tabel SSO atau antrean. Untuk rollback, gunakan image pemulihan ini **sebelum** beralih ke kode lama yang cocok dengan skema. Jika versi mendahului `AddStartTokenToMeeting`, pastikan tidak ada rute host berbasis token sebelum melewati langkah ini.
+
+   ```bash
+   php spark zoom:rotate-host-tokens
+   php spark zoom:rotate-host-tokens --apply
+   ```
+
+   Cocokkan jumlah simulasi dengan data sumber sebelum menjalankan baris kedua. `--apply` tanpa nilai mengganti semua token dalam satu transaksi, termasuk nilai berisi spasi, Zoom manual, rapat batal dan rapat lampau. `NULL` dan string kosong tetap seperti semula. Jika gagal atau jumlah berbeda, tetap tutup akses. Setiap penerapan membatalkan tautan MeetingKu `/zoom/start/` sebelumnya, **bukan URL langsung dari Zoom**. Perintah tidak menghubungi penyedia, mengubah antrean atau mengirim pesan.
+5. Cabut sesi lama. Di akses admin terbatas, cocokkan identitas, hak admin, status pegawai, pemilik dan perubahan rapat sejak cadangan. Terapkan kembali pengalihan yang hilang sebelum membuka akses pengguna. Cocokkan operasi dan cabut akses langsung yang tidak sah di Zoom secara terpisah.
+6. Pada skema antrean yang sesuai, jalankan `php spark wa:queue-reconcile list` lalu `list --after ID` untuk halaman berikutnya. Cocokkan setiap kiriman dengan bukti WhatsApp/GOWA, termasuk kiriman setelah cadangan. Gunakan `php spark wa:queue-reconcile confirm-sent ID` bila sudah terkirim. Biarkan hasil yang tidak pasti di `needs_review`. Bila terbukti belum terkirim dan sudah usang, gunakan `php spark wa:queue-reconcile confirm-unsent-and-cancel ID`. Pertahankan riwayat dan penanda ringkasan. Jangan hapus atau antrekan ulang pesan bertoken lama, salah penerima atau dengan revisi kedaluwarsa. Rotasi mengubah revisi notifikasi Zoom pribadi, dan worker lama belum tentu memeriksanya.
+7. Periksa nomor serta penerima saat ini. Buat ulang hanya pemberitahuan yang masih diperlukan setelah memastikan hasil kirim sebelumnya. Di menu **Meeting**, buka **Meeting terjadwal** (`/upcoming`). Untuk rapat aktif yang memiliki tautan host, pilih **Detail → Salin tautan host** dan bagikan tautan terbaru hanya kepada host yang berwenang. Buka akses dengan kode yang cocok dan aman setelah pemeriksaan. Aktifkan kembali worker dan penjadwal terakhir, hanya jika antrean aman dan pesan meragukan tetap terisolasi. Jangan jalankan worker lama yang bisa mengirim ulang baris karantina.
 
 ## WhatsApp Gateway
 
@@ -116,7 +263,7 @@ Menghapus meeting membatalkan notifikasi terkait yang masih `pending`. Baris ant
 
 Edit booking memperbarui pengumuman awal yang belum dikirim dan jadwal H-2-nya. Worker mengecek status dan versi booking; perubahan yang lebih baru menggantikan pemberitahuan lama. Notifikasi pribadi memakai nomor pegawai yang terdaftar saat antre dan dicek lagi sebelum kirim. Nomor yang berubah atau tidak lagi terdaftar tidak menerima tautan; pesan lama tanpa identitas yang dapat diverifikasi perlu ditinjau.
 
-Persetujuan memperbarui status pada pengumuman H-2 yang masih antre dan mengantrekan konfirmasi pribadi jika pemohon memiliki nomor WhatsApp. Grup tidak menerima pesan edit hanya karena persetujuan. Perubahan jadwal, ruangan, tautan Zoom, dan pembatalan tetap diumumkan jika booking sudah diumumkan. Pesan grup mengarahkan peserta ke detail meeting tanpa menyertakan tautan Zoom.
+Persetujuan memperbarui status pada pengumuman H-2 yang masih antre dan mengantrekan konfirmasi pribadi jika pemohon memenuhi syarat dan memiliki nomor WhatsApp. Pencabutan akses membatalkan pesan pribadi `pending` yang terkait dengan akun tersebut, bukan pesan grup. Pesan yang sudah dikirim tidak bisa ditarik kembali. Grup tidak menerima pesan edit hanya karena persetujuan. Perubahan jadwal, ruangan, tautan Zoom, dan pembatalan tetap diumumkan jika booking sudah diumumkan. Pesan grup mengarahkan peserta ke detail meeting tanpa menyertakan tautan Zoom.
 
 Pesan `processing` yang klaimnya kedaluwarsa (lima menit), atau yang hasil kirimnya tidak pasti, masuk `needs_review`. Worker tidak mengirimnya ulang sendiri. Dari host yang tepercaya:
 
@@ -153,7 +300,7 @@ GOWA_DEVICE_ID=Meetingku
 WA_DAILY_SUMMARY_GROUP_ID=120363425375670792@g.us
 ```
 
-Jalankan:
+Setelah migrasi selesai (lihat [persiapan dan migrasi](#persiapan-dan-migrasi)), jalankan:
 
 ```bash
 docker compose up -d --build
@@ -179,10 +326,10 @@ Keempat service tersebut masih diperlukan dan tetap aktif setelah penghapusan AP
    docker compose up -d --force-recreate
    ```
 
-3. Migrasi merotasi token host untuk meeting yang belum berakhir. Pesan yang belum tuntas di antrean memakai link baru; tautan lama yang sudah dikirim tidak berlaku. Pemilik/admin dapat menyalin link baru dari **Meeting saya** dan membagikannya kembali hanya ke host yang dituju.
+3. Migrasi merotasi token host untuk meeting yang belum berakhir. Pesan yang belum tuntas di antrean memakai link baru; tautan lama yang sudah dikirim tidak berlaku. Pemilik atau admin dapat membuka **Meeting terjadwal** (`/upcoming`) dari menu **Meeting**. Untuk rapat aktif yang memiliki tautan host, pilih **Detail → Salin tautan host** dan bagikan tautan baru hanya kepada host yang dituju.
 4. Migrasi antrean mempertahankan riwayat dan penanda ringkasan lama. Pada MySQL, konversi tabel antrean ke InnoDB bila perlu dapat membangun ulang tabel. Periksa `/healthz`, login HTTPS, akses kalender, dan `wa:queue-reconcile list` sebelum membuka kembali akses.
 
-**Rollback:** hentikan penulisan, worker, dan scheduler. Periksa `php spark migrate:status`, lalu kembalikan skema antrean dan indeks ke batch tepat sebelum upgrade audit. Rekonsiliasi `needs_review` sebelum berpindah karena worker lama tidak memproses status itu. Tanggal ringkasan terakhir dikembalikan ke penanda lama. Rotasi token sengaja tidak dibalik. Jangan membuka kembali versi yang menampilkan token di kalender publik atau image yang menyajikan arsip sesi. Rekonsiliasi pesan yang terlanjur terkirim sebelum menyalakan worker jika database dipulihkan dari backup.
+**Rollback:** hentikan penulisan, worker, dan scheduler. Periksa `php spark migrate:status`, lalu kembalikan skema antrean dan indeks ke batch tepat sebelum upgrade audit. Rekonsiliasi `needs_review` sebelum berpindah karena worker lama tidak memproses status itu. Tanggal ringkasan terakhir dikembalikan ke penanda lama. Rotasi token sengaja tidak dibalik. Jangan membuka kembali versi yang menampilkan token di kalender publik atau image yang menyajikan arsip sesi. Bila memakai backup, ikuti [pemulihan database](#pemulihan-database) termasuk rotasi ulang sebelum membuka akses.
 
 Kalender mengambil rentang hari, minggu, atau bulan yang dibuka. Daftar meeting menampilkan 20 baris per halaman; laporan CSV dan cetak mengambil seluruh hasil filter, dengan periode maksimal 366 hari. Impor pegawai menerima XLSX maksimal 2 MiB, lembar pertama, kolom A–F, dan 250 baris data. Isi NIP dan nomor HP sebagai teks.
 
@@ -196,6 +343,8 @@ Cadangkan database. Hentikan penulisan aplikasi, `meetingku-worker`, dan `meetin
 
 Cadangkan database, hentikan penulisan app, worker, dan scheduler, lalu jalankan `php spark migrate` dari image baru sebelum membuat ulang keempat service. Migrasi menambah metadata penerima dan versi booking pada antrean serta tabel operasi Zoom yang belum selesai. Pengguna dengan sesi dari versi lama harus login ulang. Halaman edit yang lama perlu dimuat ulang.
 
+Pada meeting Online atau Hybrid yang sudah disetujui dan belum berakhir, admin bisa memilih **Kirim Zoom** jika belum ada ID meeting Zoom. Jika sudah ada tautan manual tanpa ID (misalnya `https://zoom.us/my/nama-ruangan`), pilih **Buat dan kirim** untuk menggantinya dengan tautan sesi baru atau **Batal** untuk mempertahankannya.
+
 Jika Zoom belum selesai dibuat, disinkronkan, atau dihapus, lihat operasi yang tertunda dari host tepercaya:
 
 ```bash
@@ -205,9 +354,11 @@ php spark zoom:reconcile confirm-not-created ID
 php spark zoom:reconcile confirm-created ID ZOOM_ID
 ```
 
+Jika akses dicabut saat Zoom membuat sesi, MeetingKu tidak menyimpan tautannya. Periksa operasi lewat `php spark zoom:reconcile list` sebelum mencoba lagi.
+
 `retry` memakai jadwal terbaru atau menuntaskan penghapusan jika tidak ada booking yang memakai sesi itu. Command tidak mengulangi pembuatan Zoom yang belum jelas hasilnya. Cocokkan penanda agenda pada dashboard Zoom sebelum memilih hasil pembuatan. Link tersimpan atau notifikasi masuk antrean belum berarti WhatsApp dikirim; konfirmasi pengiriman terlihat di antrean.
 
-**Rollback:** hentikan penulis dan layanan belakang layar. Selesaikan operasi Zoom yang tertunda sebelum menghapus tabelnya; menyimpan backup saja tidak menyelesaikan efek di Zoom. Tahan dan tinjau pesan WhatsApp sebelum menyalakan worker versi sebelumnya karena worker itu tidak memiliki pengecekan penerima dan versi booking. Bila menggunakan backup, ikuti prosedur penahanan antrean di bawah.
+**Rollback:** hentikan penulis dan layanan belakang layar. Selesaikan operasi Zoom yang tertunda sebelum menghapus tabelnya; menyimpan backup saja tidak menyelesaikan efek di Zoom. Tahan dan tinjau pesan WhatsApp sebelum menyalakan worker versi sebelumnya karena worker itu tidak memiliki pengecekan penerima dan versi booking. Bila menggunakan backup, ikuti [pemulihan database](#pemulihan-database).
 
 ### Penghapusan API inbound dan API key MeetingKu
 
@@ -231,7 +382,7 @@ php spark zoom:reconcile confirm-created ID ZOOM_ID
 3. Migrasi baru `2026-10-23-000001_RemoveWhatsappApiKeys.php` menghapus foreign key `wa_message_queue.api_key_id`, kolom tersebut, lalu tabel `wa_api_keys`. Baris antrean/riwayat, status retry, dan `wa_settings` dipertahankan. Kredensial key dan asosiasi key ke antrean yang dihapus **tidak dapat dipulihkan tanpa backup pra-migrasi**. Simpan `GOWA_USERNAME` dan `GOWA_PASSWORD` di secret/env platform untuk pengiriman outbound dan pembacaan status GOWA.
 4. Aktifkan kembali akses UI dan keempat service. Periksa login/CRUD, halaman WhatsApp, pemrosesan antrean, scheduler, dan `/healthz` setelah deployment. Penghapusan API tidak memerlukan penghapusan container atau volume.
 
-**Rollback:** `down()` migrasi hanya membuat ulang schema key kosong dan kolom/FK antrean yang nullable; tidak mengembalikan key maupun asosiasi sebelumnya. Rollback schema saja juga tidak mengembalikan route API yang dihapus. Untuk pemulihan penuh, hentikan penulisan/worker/scheduler, pulihkan backup pra-upgrade yang sesuai, lalu deploy kode yang cocok dengan schema tersebut. Sebelum worker berjalan, tahan baris aktif dari snapshot dengan `php spark wa:queue-hold` pada versi yang mendukungnya, setelah skema antrean tersedia. Rekonsiliasi hasil di GOWA/WhatsApp sebelum melepas pesan. Jangan nyalakan worker lama yang tidak mendukung penahanan sebelum operasi ini diselesaikan. Simpan volume auth/session; jangan gunakan `down -v` atau volume pruning.
+**Rollback:** `down()` migrasi hanya membuat ulang schema key kosong dan kolom/FK antrean yang nullable; tidak mengembalikan key maupun asosiasi sebelumnya. Rollback schema saja juga tidak mengembalikan route API yang dihapus. Untuk pemulihan penuh, ikuti [pemulihan database](#pemulihan-database) dengan backup pra-upgrade dan kode yang cocok. Simpan volume auth/session; jangan gunakan `down -v` atau volume pruning.
 
 ### Migrasi dari WAHA ke GOWA
 
@@ -329,7 +480,10 @@ Catatan:
 
 - Tabel lama `wa_api_keys` tidak diimpor dan `wa_message_queue.api_key_id` diabaikan. Backup lama tetap sensitif.
 - `--truncate` membutuhkan daftar tabel pengganti yang eksplisit. Hentikan app, worker, dan scheduler lebih dulu. Gunakan `--empty-tables` hanya untuk tabel yang dipastikan kosong di snapshot. Untuk dump sebelum tabel penanda ringkasan tersedia, gunakan `--legacy-summary-runs` dengan `wa_settings`, `wa_message_queue`, dan `wa_daily_summary_runs` dalam daftar.
-- ID lama dipertahankan. Baris `pending` atau `processing` dari dump masuk `needs_review`; rekonsiliasi sebelum kirim ulang. Impor tidak menyalakan worker atau scheduler.
+- Untuk `--truncate` pada `pegawai`, gunakan target yang baru dimigrasi, tanpa penetapan admin darurat, dengan SSO dan pembaruan identitas otomatis nonaktif. Pastikan migrasi `DisableMenaraAutoCreation` sudah diterapkan. Tanpa `--truncate`, impor `pegawai` juga ditolak jika ID admin darurat tidak menunjuk ke akun yang ada. Pembatasan ini tidak berlaku untuk `--dry-run` atau impor tabel lain saja.
+- Setelah pemulihan, cabut sesi lama, verifikasi identitas, tetapkan dan uji admin darurat, lalu periksa kembali tautan, status akses, penanda khusus SSO dan hak admin sebelum mengaktifkan kembali SSO atau otomatisasi.
+- Jika `INSERT` rapat lama tidak menyertakan kolom `created_by` dan target sudah memilikinya, impor memakai `pegawai_id` sebagai pembuat awal. Nilai `created_by` yang disertakan (termasuk `NULL`) tetap berlaku. Tidak ada migrasi tambahan untuk mengubah rapat yang sudah tersimpan.
+- ID lama dipertahankan. Baris `pending` atau `processing` dari dump masuk `needs_review`. Impor tidak menyalakan worker atau scheduler. Ikuti [pemulihan database](#pemulihan-database) dan rotasi token setiap kali memulihkan rapat, sekalipun target sudah dimigrasi. Pastikan grup aktif Spark sama dengan target impor `--group`.
 - Target database dan schema mengikuti grup CodeIgniter; tidak perlu menulis password di command.
 - Jangan commit file dump SQL; simpan sementara di server lalu hapus setelah import.
 

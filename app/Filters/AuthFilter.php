@@ -15,7 +15,9 @@ class AuthFilter implements FilterInterface
             'meeting/calendar',
             'meeting/upcoming',
             'auth/login',
-            'auth/logout'
+            'login',
+            'sso/start',
+            'sso/callback',
         ];
 
         $currentPath = trim($request->getUri()->getPath(), '/');

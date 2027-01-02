@@ -30,10 +30,14 @@ class Commands extends BaseConfig
      */
     public array $commands = [
         'auth:create-admin' => \App\Commands\CreateAdmin::class,
+        'menara:link' => \App\Commands\MenaraLink::class,
+        'menara:sync' => \App\Commands\MenaraSync::class,
+        'menara:scheduler' => \App\Commands\MenaraScheduler::class,
         'wa:worker' => \App\Commands\WaWorker::class,
         'wa:queue-reconcile' => \App\Commands\WaQueueReconcile::class,
         'wa:daily-summary' => \App\Commands\WaDailySummary::class,
         'wa:daily-summary-scheduler' => \App\Commands\WaDailySummaryScheduler::class,
+        'zoom:rotate-host-tokens' => \App\Commands\RotateZoomHostTokens::class,
         'db:import-mysql-dump' => \App\Commands\ImportMysqlDumpToPostgres::class,
     ];
 }

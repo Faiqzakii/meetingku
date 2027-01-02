@@ -48,6 +48,23 @@ final class PegawaiLifecycleTest extends CIUnitTestCase
         $this->withSession(session()->get())->get('auth/login')->assertRedirectTo(base_url('meeting/calendar'));
     }
 
+    public function testSignedInTabsShareOneChannelOnlyUntilIdentityIsCleared(): void
+    {
+        $this->withSession($this->adminSession())->get('pegawai/edit/2')->assertStatus(200);
+        $channel = session('csrf_channel');
+        $this->assertNotEmpty($channel);
+        $this->withSession()->get('pegawai/edit/1')->assertStatus(200);
+        $this->assertSame($channel, session('csrf_channel'));
+
+        $this->db->table('pegawai')->where('id', 1)->update(['password' => password_hash('sandi-baru', PASSWORD_BCRYPT, ['cost' => 4])]);
+        $this->withSession()->get('login')->assertStatus(200);
+        $this->assertNull(session('csrf_channel'));
+        $this->submit('auth/login', ['username' => 'admin-uji', 'password' => 'sandi-baru'])->assertRedirect();
+        $this->withSession()->get('pegawai/edit/2')->assertStatus(200);
+        $this->assertNotEmpty(session('csrf_channel'));
+        $this->assertNotSame($channel, session('csrf_channel'));
+    }
+
     public function testUnboundSessionMustLogInAgain(): void
     {
         $legacy = $this->adminSession();
@@ -92,6 +109,38 @@ final class PegawaiLifecycleTest extends CIUnitTestCase
         $current = $this->db->table('pegawai')->where('id', 2)->get()->getRowArray();
         $this->assertSame('PEGAWAI-UJI', $current['username']);
         $this->assertSame('Pegawai Uji', $current['nama']);
+    }
+
+    public function testDuplicateIdentityCannotOverwriteAnotherAccountOrPromoteTheApplicant(): void
+    {
+        $employee = $this->db->table('pegawai')->where('id', 2)->get()->getRowArray();
+        foreach (['nip' => '198501012010011001', 'username' => 'ADMIN-UJI'] as $field => $duplicate) {
+            $this->submit('pegawai/update/2', [
+                'revision' => App\Models\PegawaiModel::revision($employee), $field => $duplicate, 'is_admin' => '1',
+            ], $this->adminSession())->assertSessionHas('errors');
+            $this->assertArrayHasKey($field, session()->getFlashdata('errors'));
+            $this->assertSame($employee, $this->db->table('pegawai')->where('id', 2)->get()->getRowArray());
+        }
+    }
+
+    public function testLinkedLocalAccountRejectsForcedIdentityChangesButKeepsLocalContactAndRoleControls(): void
+    {
+        $this->db->table('menara_pegawai')->insert(['menara_id' => 'linked', 'status' => 'AKTIF']);
+        $this->db->table('pegawai')->where('id', 2)->update(['menara_id' => 'linked']);
+        $original = $this->db->table('pegawai')->where('id', 2)->get()->getRowArray();
+        $payload = [
+            'revision' => App\Models\PegawaiModel::revision($original), 'is_admin' => '1', 'no_hp' => '081234567890',
+            'menara_id' => 'forged', 'is_active' => '0', 'sso_only' => '1', 'admin_suspended' => '1',
+        ];
+        $this->submit('pegawai/update/2', ['nama' => 'Nama Palsu'] + $payload, $this->adminSession())->assertSessionHas('errors');
+        $this->assertSame($original, $this->db->table('pegawai')->where('id', 2)->get()->getRowArray());
+        $this->submit('pegawai/update/2', $payload, $this->adminSession())->assertSessionHas('success');
+        $updated = $this->db->table('pegawai')->where('id', 2)->get()->getRowArray();
+        $this->assertSame(1, $updated['is_admin']);
+        $this->assertSame('081234567890', $updated['no_hp']);
+        foreach (['menara_id', 'is_active', 'sso_only', 'admin_suspended', 'password'] as $field) {
+            $this->assertSame($original[$field], $updated[$field]);
+        }
     }
 
     public function testDeletionPreservesActiveOwnershipAndKeepsCancelledBookingHistory(): void

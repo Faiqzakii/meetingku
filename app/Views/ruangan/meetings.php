@@ -1,24 +1,32 @@
 <?= $this->extend('layout') ?>
 
+<?= $this->section('styles') ?>
+<link rel="stylesheet" href="<?= base_url('css/meeting.css') ?>">
+<?= $this->endSection() ?>
+
 <?= $this->section('content') ?>
 <?php
 $backUrl = $loggedIn
     ? base_url('ruangan')
     : base_url() . '?' . http_build_query(['room' => $ruangan['id'], 'date' => $date]);
+$createUrl = base_url() . '?' . http_build_query(['room' => $ruangan['id'], 'date' => $date, 'action' => 'create']);
+$statusLabels = ['pending' => 'Menunggu', 'approved' => 'Disetujui', 'rejected' => 'Ditolak', 'cancelled' => 'Dibatalkan'];
 ?>
 
 <div class="page-header">
     <div>
-        <h2 class="page-title">
-            <i class="fas fa-calendar-alt" aria-hidden="true"></i>
-            Agenda · <?= esc($ruangan['nama_ruangan']) ?>
-        </h2>
-        <p class="page-subtitle"><?= esc($ruangan['tipe']) ?> · <?= date('l, d F Y', strtotime($date)) ?></p>
+        <h1 class="page-title">Agenda · <?= esc($ruangan['nama_ruangan']) ?></h1>
+        <p class="page-subtitle"><?= esc($ruangan['tipe']) ?> · <?= esc(\CodeIgniter\I18n\Time::parse($date, null, 'id')->toLocalizedString('EEEE, d MMMM yyyy')) ?></p>
     </div>
     <div class="page-actions">
         <a href="<?= esc($backUrl, 'attr') ?>" class="btn btn-ghost">
             <i class="fas fa-arrow-left" aria-hidden="true"></i> <?= $loggedIn ? 'Kembali ke Ruangan' : 'Kembali ke Kalender' ?>
         </a>
+        <?php if ($loggedIn && bool_val($ruangan['is_active'] ?? true)): ?>
+            <a href="<?= esc($createUrl, 'attr') ?>" class="btn btn-primary">
+                <i class="fas fa-plus" aria-hidden="true"></i> Buat meeting di ruangan ini
+            </a>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -45,12 +53,13 @@ $backUrl = $loggedIn
             </div>
         <?php else: ?>
             <ul class="stack" style="margin:0;padding:0;list-style:none;">
-                <?php foreach ($meetings as $meeting): ?>
+                <?php foreach ($meetings as $index => $meeting): ?>
                     <?php
                     $start = new DateTimeImmutable($meeting['waktu_mulai']);
                     $end = new DateTimeImmutable($meeting['waktu_selesai']);
+                    $status = (string) $meeting['status'];
                     ?>
-                    <li style="border:1px solid var(--border);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-start;">
+                    <li style="border:1px solid var(--border);border-radius:var(--radius-md);padding:14px 16px;display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;">
                         <div style="min-width:0;flex:1;">
                             <h3 class="clamp-2" style="font-size:.95rem;font-weight:700;color:var(--ink);margin:0 0 4px;" title="<?= esc($meeting['nama_keg'], 'attr') ?>">
                                 <?= esc($meeting['nama_keg']) ?>
@@ -66,13 +75,19 @@ $backUrl = $loggedIn
                                 <?php endif; ?>
                             </p>
                         </div>
-                        <span class="badge-status badge-<?= esc($meeting['status']) ?>" style="flex-shrink:0;">
-                            <?= esc(ucfirst($meeting['status'])) ?>
-                        </span>
+                        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex-shrink:0;">
+                            <span class="badge-status status-mark badge-<?= esc($status, 'attr') ?>">
+                                <?= esc($statusLabels[$status] ?? ucfirst($status)) ?>
+                            </span>
+                            <button type="button" class="btn btn-row btn-row-detail" data-detail="<?= $index ?>" aria-haspopup="dialog" aria-label="Detail <?= esc($meeting['nama_keg'], 'attr') ?>">Detail</button>
+                        </div>
                     </li>
                 <?php endforeach; ?>
             </ul>
         <?php endif; ?>
     </div>
 </div>
+<?php if (isset($events)): ?>
+    <?php require APPPATH . 'Views/meeting/dialogs.php'; ?>
+<?php endif; ?>
 <?= $this->endSection() ?>

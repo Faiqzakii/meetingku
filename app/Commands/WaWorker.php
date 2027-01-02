@@ -2,6 +2,7 @@
 
 namespace App\Commands;
 
+use App\Libraries\AccountAccess;
 use App\Libraries\GowaClient;
 use App\Libraries\GowaDeliveryUncertain;
 use App\Libraries\MeetingNotice;
@@ -57,6 +58,7 @@ class WaWorker extends BaseCommand
         RuanganModel $rooms,
         PegawaiModel $employees,
     ): int {
+        $access = $employees->accessPolicy();
         $expired = $queue->quarantineExpiredClaims();
         if ($expired > 0) {
             CLI::error("WhatsApp messages requiring reconciliation: {$expired}. Run wa:queue-reconcile list.");
@@ -65,7 +67,7 @@ class WaWorker extends BaseCommand
         $processed = 0;
         while ($processed < $limit && ($claim = $queue->claimNext()) !== null) {
             $processed++;
-            $message = $this->prepareClaim($claim, $meetings, $rooms, $employees);
+            $message = $this->prepareClaim($claim, $meetings, $rooms, $employees, $access);
             if (is_array($message)) {
                 if (!$queue->finishClaim($claim, $message) || $message['status'] === 'needs_review') {
                     CLI::error("Check WhatsApp queue item {$claim['id']}. Run wa:queue-reconcile show {$claim['id']}.");
@@ -121,6 +123,7 @@ class WaWorker extends BaseCommand
         MeetingModel $meetings,
         RuanganModel $rooms,
         PegawaiModel $employees,
+        AccountAccess $access,
     ): array|string {
         $kind = $claim['meta_kind'];
         $recipient = $claim['to_number'];
@@ -153,8 +156,9 @@ class WaWorker extends BaseCommand
         $group = in_array($kind, ['new_meeting', 'edit_meeting', 'meeting_cancelled', 'meeting_zoom_link'], true);
         $zoom = in_array($kind, ['zoom_created', 'zoom_manual_created', 'zoom_manual_updated', 'zoom_updated', 'meeting_zoom_link'], true);
         $approval = $kind === 'meeting_approved';
+        $handover = $kind === 'meeting_handover';
         $cancellation = $kind === 'cancelled' || $kind === 'meeting_cancelled';
-        if (!$group && !$zoom && !$approval && !$cancellation) {
+        if (!$group && !$zoom && !$approval && !$handover && !$cancellation) {
             return $this->hold('WhatsApp notice is missing a verified kind.');
         }
         $now = time();
@@ -201,14 +205,21 @@ class WaWorker extends BaseCommand
             if ((string) ($meeting['pegawai_id'] ?? '') !== (string) $claim['meta_pegawai_id']) {
                 return $cancel;
             }
-            $employee = $employees->find($claim['meta_pegawai_id']);
+            $employee = $access->recipient((int) $claim['meta_pegawai_id']);
+            if ($employee === null) {
+                return $cancel;
+            }
             $currentPhone = $this->phoneDigits($employee['no_hp'] ?? '');
             if ($currentPhone === null || $currentPhone !== $this->phoneDigits($recipient)) {
                 return $cancel;
             }
         }
 
-        return $kind === 'meeting_zoom_link' ? MeetingNotice::zoomLinkMessage($meeting) : $claim['message'];
+        return match ($kind) {
+            'meeting_handover' => MeetingNotice::handoverMessage($meeting),
+            'meeting_zoom_link' => MeetingNotice::zoomLinkMessage($meeting),
+            default => $claim['message'],
+        };
     }
 
     private function hold(string $reason): array

@@ -1,23 +1,17 @@
-<?php
-/**
- * MeetingKU — base layout (Topbar B + warm canvas + orange primary).
- * Single source of truth untuk design tokens.
- */
-?>
 <!DOCTYPE html>
 <html lang="id">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light">
-    <meta name="theme-color" content="#fffefb">
+    <meta name="theme-color" content="#ffffff">
     <meta name="referrer" content="strict-origin-when-cross-origin">
-    <title><?= isset($pageTitle) ? esc($pageTitle) . ' — MeetingKU' : 'MeetingKU' ?></title>
+    <title><?= isset($pageTitle) ? esc($pageTitle) . ' — MeetingKu' : 'MeetingKu' ?></title>
     <meta name="description" content="Sistem manajemen meeting dan ruangan yang ringan dan rapi.">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
 
     <?= $this->renderSection('pageStylesheets') ?>
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet" integrity="sha384-t1nt8BQoYMLFN5p42tRAtuAAFQaCQODekUVeKKZrEnEyp4H2R0RHFz0KWpmj7i8g" crossorigin="anonymous" referrerpolicy="no-referrer">
@@ -35,7 +29,7 @@
             line-gap-override: 0%;
         }
         @font-face {
-            font-family: 'Plus Jakarta Sans Fallback';
+            font-family: 'Manrope Fallback';
             src: local('Arial');
             size-adjust: 105%;
             ascent-override: 93%;
@@ -45,36 +39,36 @@
 
         /* ================= DESIGN TOKENS ================= */
         :root {
-            --canvas: #fffefb;
-            --canvas-soft: #f8f4f0;
+            --canvas: #f6f6f3;
+            --canvas-soft: #f2f5f7;
             --surface: #ffffff;
-            --ink: #0f172a;
-            --ink-soft: #1e293b;
-            --body: #475569;
-            --mute: #94a3b8;
-            --border: #e2e8f0;
-            --border-strong: #cbd5e1;
+            --ink: #152337;
+            --ink-soft: var(--ink);
+            --body: #506077;
+            --mute: var(--body);
+            --border: #dfe3e6;
+            --border-strong: #c8d1da;
 
-            --primary: #ff4f00;
-            --primary-soft: #fff1ea;
-            --primary-dark: #c2410c;
-            --primary-ring: rgba(255, 79, 0, .35);
+            --primary: var(--button-primary);
+            --primary-soft: #fff0e6;
+            --primary-dark: #a83608;
+            --primary-ring: rgba(194, 65, 12, .32);
 
-            --success: #16a34a;
-            --success-soft: #dcfce7;
-            --success-ink: #166534;
-            --warning: #d97706;
-            --warning-soft: #fef3c7;
-            --warning-ink: #92400e;
-            --danger: #dc2626;
-            --danger-soft: #fee2e2;
-            --danger-ink: #991b1b;
+            --success: #116247;
+            --success-soft: #e0f4ea;
+            --success-ink: var(--success);
+            --warning: #814709;
+            --warning-soft: #fff0cf;
+            --warning-ink: var(--warning);
+            --danger: #9b302b;
+            --danger-soft: #fce7e4;
+            --danger-ink: var(--danger);
             --info: #0284c7;
             --info-soft: #e0f2fe;
             --info-ink: #075985;
 
             --radius-sm: 8px;
-            --radius-md: 12px;
+            --radius-md: 10px;
             --radius-lg: 16px;
             --radius-pill: 9999px;
 
@@ -83,11 +77,14 @@
             --shadow-3: 0 14px 30px rgba(15, 23, 42, .08), 0 4px 10px rgba(15, 23, 42, .04);
             --shadow-focus: 0 0 0 3px var(--primary-ring);
 
-            --font-display: 'Plus Jakarta Sans', 'Plus Jakarta Sans Fallback', 'Inter', 'Inter Fallback', system-ui, sans-serif;
+            --font-display: 'Manrope', 'Manrope Fallback', 'Inter', 'Inter Fallback', system-ui, sans-serif;
             --font-body: 'Inter', 'Inter Fallback', system-ui, -apple-system, sans-serif;
 
-            --topbar-h: 64px;
-            --content-max: 1200px;
+            --topbar-h: 80px;
+            --content-max: 1368px;
+        }
+        @media (max-width: 720px) {
+            :root { --topbar-h: 68px; }
         }
 
         /* ================= RESET / BASE ================= */
@@ -95,7 +92,6 @@
         html, body { margin: 0; padding: 0; }
         html {
             background: var(--canvas);
-            scrollbar-gutter: stable;
             -webkit-tap-highlight-color: transparent;
             -webkit-text-size-adjust: 100%;
             overscroll-behavior-x: none;
@@ -108,9 +104,7 @@
         body {
             font-family: var(--font-body);
             color: var(--ink);
-            background:
-                radial-gradient(circle at top right, rgba(255, 79, 0, .05), transparent 30rem),
-                linear-gradient(180deg, var(--canvas) 0%, var(--canvas-soft) 100%);
+            background: var(--canvas);
             min-height: 100svh;
             overscroll-behavior-x: none;
             -webkit-font-smoothing: antialiased;
@@ -142,16 +136,18 @@
             letter-spacing: -.01em;
         }
         ::selection { background: var(--primary-soft); color: var(--ink); }
-        :focus-visible { outline: none; box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+        :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+        button, input, select, textarea { font: inherit; color: inherit; }
+        button:not(:disabled) { cursor: pointer; }
+        [hidden] { display: none !important; }
+        .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
         /* ================= TOPBAR ================= */
         .topbar {
             position: sticky; top: 0; z-index: 50;
             height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));
             padding-top: env(safe-area-inset-top, 0px);
-            background: rgba(255, 254, 251, .92);
-            backdrop-filter: saturate(180%) blur(14px);
-            -webkit-backdrop-filter: saturate(180%) blur(14px);
+            background: var(--surface);
             border-bottom: 1px solid var(--border);
         }
         .topbar-inner {
@@ -160,41 +156,43 @@
             height: 100%;
             display: flex;
             align-items: center;
-            gap: 18px;
+            gap: 32px;
             padding-inline: max(20px, env(safe-area-inset-left, 0px)) max(20px, env(safe-area-inset-right, 0px));
         }
         .brand {
             display: inline-flex; align-items: center; gap: 10px;
             font-family: var(--font-display);
-            font-weight: 800; font-size: 1.05rem;
+            font-weight: 800; font-size: 23px; letter-spacing: -.4px;
             color: var(--ink);
         }
         .brand-mark {
-            width: 32px; height: 32px;
+            width: 36px; height: 36px;
             flex-shrink: 0;
-            border-radius: 9px;
+            border-radius: 10px;
             background: var(--primary);
             color: #fff;
             display: inline-flex; align-items: center; justify-content: center;
             font-size: .95rem;
         }
-        .nav-list { display: none; gap: 4px; align-items: center; flex-wrap: nowrap; white-space: nowrap; }
-        @media (min-width: 960px) { .nav-list { display: inline-flex; } }
+        .nav-list { display: none; gap: 12px; align-items: center; white-space: nowrap; }
+        @media (min-width: 1150px) { .nav-list { display: inline-flex; } }
         .nav-link {
-            display: inline-flex; align-items: center; gap: 6px;
-            padding: 8px 14px;
-            border-radius: var(--radius-pill);
+            display: inline-flex; align-items: center; justify-content: center;
+            position: relative; min-height: 44px;
+            padding: 8px 16px;
+            border-radius: 10px;
             font-size: .875rem; font-weight: 600;
             color: var(--body);
             white-space: nowrap;
         }
-        .nav-link i { font-size: .8em; opacity: .8; }
         @media (hover: hover) and (pointer: fine) {
             .nav-link:hover { background: var(--canvas-soft); color: var(--ink); }
         }
         .nav-link:active { background: var(--button-neutral-active); color: var(--ink); }
-        .nav-link.is-active {
-            background: var(--primary-soft); color: var(--primary-dark);
+        .nav-link.is-active { background: var(--primary-soft); color: var(--primary); }
+        .nav-link.is-active::after {
+            content: ''; position: absolute; width: 24px; height: 4px;
+            bottom: -17px; border-radius: 2px; background: var(--primary);
         }
 
         .topbar-actions { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
@@ -211,11 +209,14 @@
             box-shadow: none;
         }
 
-        @media (max-width: 400px) {
-            .topbar-inner { gap: 8px; padding-inline: 12px; }
-            .topbar-actions { gap: 6px; }
-            #ctaCreateMeeting { width: 44px; min-height: 44px; padding: 0; }
-            #ctaCreateMeeting span { display: none; }
+        @media (max-width: 720px) {
+            .topbar-inner { gap: 8px; }
+            .topbar-actions { gap: 4px; }
+            .user-trigger .user-name, .user-trigger svg { display: none; }
+        }
+        @media (max-width: 359px) {
+            .topbar-inner { padding-inline: 12px; }
+            .brand { font-size: 20px; }
         }
 
         /* User menu */
@@ -243,14 +244,13 @@
             .user-trigger.user-trigger-icon:hover .user-avatar { box-shadow: 0 0 0 2px var(--primary-soft); }
         }
         .user-avatar {
-            width: 36px; height: 36px; border-radius: 50%;
+            width: 40px; height: 40px; border-radius: 50%;
             flex-shrink: 0;
-            background: var(--primary); color: #fff;
+            background: var(--ink); color: #fff;
             display: inline-flex; align-items: center; justify-content: center;
             font-size: .8rem; font-weight: 800; letter-spacing: .02em;
         }
-        .user-trigger:not(.user-trigger-icon) .user-avatar { width: 32px; height: 32px; font-size: .75rem; }
-        .user-name { font-size: .8125rem; font-weight: 600; color: var(--ink); }
+        .user-name { margin-right: 12px; font-size: .875rem; font-weight: 600; color: var(--ink); }
         .user-dropdown {
             position: absolute; right: 0; top: calc(100% + 8px);
             min-width: 220px;
@@ -293,8 +293,8 @@
         /* Burger / mobile drawer */
         .burger {
             display: inline-flex; align-items: center; justify-content: center;
-            width: 40px; height: 40px;
-            background: transparent; border: 1px solid var(--border);
+            width: 44px; height: 44px;
+            background: transparent; border: 0;
             border-radius: var(--radius-md);
             color: var(--ink); cursor: pointer;
             transition: background-color .15s, transform 160ms var(--ease-out);
@@ -303,7 +303,7 @@
             .burger:hover { background: var(--button-neutral-hover); }
         }
         .burger:active { background: var(--button-neutral-active); transform: scale(.97); }
-        @media (min-width: 960px) { .burger { display: none; } }
+        @media (min-width: 1150px) { .burger { display: none; } }
         .drawer {
             position: fixed; inset: 0;
             visibility: hidden; pointer-events: none;
@@ -362,12 +362,31 @@
         .drawer-link:active { background: var(--button-neutral-active); }
         .drawer-link.is-active { background: var(--primary-soft); color: var(--primary-dark); }
         .drawer-divider { height: 1px; background: var(--border); margin: 8px 4px; }
+        .drawer-footer {
+            margin-top: auto;
+            padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+            border-top: 1px solid var(--border);
+            background: var(--canvas-soft);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .drawer-user { display: flex; align-items: center; gap: 12px; min-width: 0; }
+        .drawer-user strong { display: block; font-size: .875rem; color: var(--ink); line-height: 1.25; overflow-wrap: anywhere; }
+        .drawer-user span { display: block; font-size: .75rem; color: var(--body); }
+        .drawer-logout { width: 100%; justify-content: center; color: var(--danger); border-color: #f0c4be; }
+        @media (hover: hover) and (pointer: fine) {
+            .drawer-logout:hover { background: var(--danger-soft); color: var(--danger-ink); }
+        }
 
         /* ================= LAYOUT ================= */
         .page {
             max-width: var(--content-max);
             margin: 0 auto;
-            padding: 28px 20px 64px;
+            padding: 32px 20px calc(32px + env(safe-area-inset-bottom, 0px));
+        }
+        @media (max-width: 720px) {
+            .page { padding-top: 20px; }
         }
         .page-header {
             display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between;
@@ -376,12 +395,12 @@
         .page-header > div { min-width: 0; }
         .page-title {
             display: inline-flex; align-items: center; gap: 10px;
-            font-size: clamp(1.25rem, 1.7vw, 1.5rem); font-weight: 700;
-            line-height: 1.25; letter-spacing: -.01em;
+            font-size: clamp(1.5rem, 3vw, 2rem); font-weight: 800;
+            line-height: 1.4; letter-spacing: -.016em;
             overflow-wrap: anywhere;
         }
         .page-title i { color: var(--primary); font-size: .8em; flex-shrink: 0; }
-        .page-subtitle { color: var(--body); margin-top: 4px; font-size: .8125rem; line-height: 1.5; overflow-wrap: anywhere; }
+        .page-subtitle { color: var(--body); margin: 4px 0 0; font-size: .9375rem; line-height: 1.5; overflow-wrap: anywhere; }
         .page-actions { display: inline-flex; gap: 8px; flex-wrap: wrap; align-items: center; max-width: 100%; min-width: 0; }
         .page-actions search { max-width: 100%; min-width: 0; }
         .page-actions .row-actions { max-width: 100%; min-width: 0; }
@@ -392,7 +411,7 @@
             background: var(--surface);
             border: 1px solid var(--border);
             border-radius: var(--radius-lg);
-            box-shadow: var(--shadow-1);
+            min-width: 0;
         }
         .card + .card { margin-top: 16px; }
         .card-section { padding: 20px; }
@@ -403,7 +422,8 @@
         .field-label { font-size: .8125rem; font-weight: 600; color: var(--ink-soft); }
         .input, .form-control, .form-select {
             width: 100%;
-            min-height: 42px;
+            min-height: 46px;
+            min-width: 0;
             padding: 10px 12px;
             background: var(--surface);
             color: var(--ink);
@@ -416,25 +436,8 @@
         }
         .field-help { font-size: .75rem; color: var(--mute); }
 
-        .zoom-link-row {
-            display: grid;
-            grid-template-columns: minmax(0, 1fr) auto;
-            gap: 8px;
-        }
-        .zoom-link-row .input {
-            min-width: 0; min-height: 36px; padding: 6px 10px;
-            border-color: #8a8a8a;
-        }
-        .zoom-link-row .input:focus-visible {
-            outline: 2px solid var(--button-primary);
-            outline-offset: 2px;
-            box-shadow: none;
-        }
-        .zoom-link-row .btn { white-space: nowrap; }
-        .zoom-link-row + .field-help { color: var(--body); }
         @media (pointer: coarse) {
-            .zoom-link-row .input, .zoom-link-row .btn { min-height: 48px; }
-            .zoom-link-row .input { font-size: 1rem; }
+            .input, .form-control, .form-select { font-size: 1rem; }
         }
         select.input { appearance: none; -webkit-appearance: none; padding-right: 36px;
             background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
@@ -450,50 +453,6 @@
         .form-grid .col-span-2 { grid-column: 1 / -1; }
         @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } .form-grid .col-span-2 { grid-column: 1 / -1; } }
 
-        /* Checkbox pill grid */
-        .check-grid {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 10px;
-        }
-        .check-grid .check-pill-wide { grid-column: 1 / -1; }
-        @media (max-width: 640px) { .check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-        .check-pill {
-            display: inline-flex; align-items: center; gap: 10px;
-            padding: 10px 12px;
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: var(--radius-md);
-            font-size: .8125rem; font-weight: 600;
-            color: var(--ink-soft);
-            cursor: pointer;
-            transition: border-color .15s, background-color .15s;
-            user-select: none;
-        }
-        @media (hover: hover) and (pointer: fine) {
-            .check-pill:hover { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-dark); }
-        }
-        .check-pill input[type="checkbox"] {
-            width: 16px; height: 16px;
-            accent-color: var(--primary);
-            cursor: pointer;
-            flex-shrink: 0;
-        }
-        .check-pill input[type="checkbox"]:checked + i + span,
-        .check-pill input[type="checkbox"]:checked ~ span { color: var(--primary-dark); }
-        .check-pill:has(input[type="checkbox"]:checked) {
-            border-color: var(--primary);
-            background: var(--primary-soft);
-            color: var(--primary-dark);
-        }
-        .check-pill i { color: var(--mute); font-size: .85em; flex-shrink: 0; }
-        .check-pill:has(input[type="checkbox"]:checked) i { color: var(--primary); }
-        .check-pill span {
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            min-width: 0;
-        }
         .hidden { display: none !important; }
 
         /* Conditional form field reveal (enabled after initial render via data-reveal-ready) */
@@ -554,19 +513,19 @@
             border-radius: 0;
         }
         .table-modern { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: auto; }
+        .table-scroll:first-child { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
         .table-modern thead th {
-            background: var(--canvas-soft);
-            color: var(--ink-soft);
-            font-size: .7rem; font-weight: 700;
-            text-transform: uppercase; letter-spacing: .04em;
-            padding: 10px 14px;
+            background: #eaeff1;
+            color: var(--body);
+            font-size: .8125rem; font-weight: 600;
+            padding: 15px 20px;
             border-bottom: 1px solid var(--border);
             text-align: left;
             white-space: nowrap;
         }
         .table-modern tbody :is(th, td) {
-            padding: 12px 14px;
-            font-size: .85rem;
+            padding: 15px 20px;
+            font-size: .9375rem;
             color: var(--ink);
             border-bottom: 1px solid var(--border);
             vertical-align: middle;
@@ -589,9 +548,8 @@
             flex-shrink: 0;
             white-space: nowrap;
             padding: 4px 10px;
-            border-radius: var(--radius-pill);
-            font-size: .72rem; font-weight: 700;
-            letter-spacing: .02em;
+            border-radius: 7px;
+            font-size: .75rem; font-weight: 600;
             font-variant-numeric: tabular-nums;
             background: var(--canvas-soft); color: var(--ink-soft);
         }
@@ -886,14 +844,6 @@
         .empty-state-title { font-weight: 700; color: var(--ink); margin: 0 0 4px; font-size: .95rem; }
         .empty-state-desc { color: var(--body); font-size: .85rem; margin: 0; }
         .page-navigation { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-        .footer {
-            border-top: 1px solid var(--border);
-            background: var(--canvas);
-            padding: 24px 0 calc(24px + env(safe-area-inset-bottom, 0px));
-            margin-top: 40px;
-        }
-        .footer-text { text-align: center; color: var(--mute); font-size: .8125rem; }
-        .footer-brand { color: var(--primary-dark); font-weight: 700; }
 
         /* Reduce motion respect: keep subtle opacity/color feedback, drop spatial movement */
         @media (prefers-reduced-motion: reduce) {
@@ -966,53 +916,45 @@
     $isAdmin  = (bool) session()->get('is_admin');
     $userName = session()->get('nama') ?: 'Tamu';
     $base     = base_url();
-    $current  = current_url();
-    $is = static fn(string $p) => $current === base_url($p);
+    $current = rtrim(current_url(), '/');
+    $navigation = ['/' => 'Kalender', 'upcoming' => 'Meeting'];
+    if ($isAdmin) {
+        $navigation += ['meeting/all' => 'Semua kegiatan', 'pegawai' => 'Manajemen Pengguna', 'ruangan' => 'Ruangan', 'whatsapp' => 'WhatsApp'];
+    }
+    $is = static fn (string $path): bool => match ($path) {
+        '/' => in_array($current, [rtrim(base_url(), '/'), base_url('meeting/calendar')], true),
+        'upcoming' => in_array($current, [base_url('upcoming'), base_url('meeting/upcoming')], true)
+            || str_starts_with($current, base_url('meeting/edit/')),
+        default => $current === base_url($path) || str_starts_with($current, base_url($path) . '/'),
+    };
 ?>
 
 <header class="topbar" id="topbar">
     <div class="topbar-inner">
-        <a href="<?= $base ?>" class="brand" aria-label="MeetingKU home">
-            <span class="brand-mark"><i class="fas fa-calendar-check" aria-hidden="true"></i></span>
-            <span>MeetingKU</span>
+        <a href="<?= esc($base, 'attr') ?>" class="brand" aria-label="Beranda MeetingKu">
+            <span class="brand-mark">
+                <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M9 15l2 2 4-4"/>
+                </svg>
+            </span>
+            <span>MeetingKu</span>
         </a>
 
         <?php if ($loggedIn): ?>
         <nav class="nav-list" aria-label="Navigasi utama">
-            <a href="<?= base_url('/') ?>" class="nav-link <?= $is('/') ? 'is-active' : '' ?>">
-                <i class="fas fa-calendar-alt" aria-hidden="true"></i> Calendar
-            </a>
-            <a href="<?= base_url('/upcoming') ?>" class="nav-link <?= $is('/upcoming') ? 'is-active' : '' ?>">
-                <i class="fas fa-clock" aria-hidden="true"></i> Meeting
-            </a>
-            <?php if ($isAdmin): ?>
-                <a href="<?= base_url('meeting/all') ?>" class="nav-link <?= $is('meeting/all') ? 'is-active' : '' ?>">
-                    <i class="fas fa-list" aria-hidden="true"></i> Semua Kegiatan
-                </a>
-                <a href="<?= base_url('pegawai') ?>" class="nav-link <?= $is('pegawai') ? 'is-active' : '' ?>">
-                    <i class="fas fa-users" aria-hidden="true"></i> Pegawai
-                </a>
-                <a href="<?= base_url('ruangan') ?>" class="nav-link <?= $is('ruangan') ? 'is-active' : '' ?>">
-                    <i class="fas fa-door-open" aria-hidden="true"></i> Ruangan
-                </a>
-                <a href="<?= base_url('whatsapp') ?>" class="nav-link <?= $is('whatsapp') ? 'is-active' : '' ?>">
-                    <i class="fab fa-whatsapp" aria-hidden="true"></i> WhatsApp
-                </a>
-            <?php endif; ?>
+            <?php foreach ($navigation as $path => $label): ?>
+                <a href="<?= esc(base_url($path), 'attr') ?>" class="nav-link<?= $is($path) ? ' is-active' : '' ?>"<?= $is($path) ? ' aria-current="page"' : '' ?>><?= esc($label) ?></a>
+            <?php endforeach; ?>
         </nav>
         <?php endif; ?>
 
         <div class="topbar-actions">
             <?php if ($loggedIn): ?>
-                <a href="<?= base_url('/') ?>?action=create" class="btn btn-primary" id="ctaCreateMeeting"
-                   data-bs-toggle="modal" data-bs-target="#createMeetingModal" aria-label="Buat Meeting">
-                    <i class="fas fa-plus" aria-hidden="true"></i>
-                    <span>Meeting</span>
-                </a>
-
                 <div class="user-menu" id="userMenu">
                     <button type="button" class="user-trigger user-trigger-icon" aria-haspopup="menu" aria-expanded="false" id="userTrigger" aria-label="Menu pengguna <?= esc($userName, 'attr') ?>">
+                        <span class="user-name"><?= $isAdmin ? 'Admin' : 'Pengguna' ?></span>
                         <span class="user-avatar"><?= esc(user_initials($userName)) ?></span>
+                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 6 6 6 6-6"/></svg>
                     </button>
                     <div class="user-dropdown" role="menu" aria-labelledby="userTrigger">
                         <div class="user-dropdown-header">
@@ -1020,28 +962,34 @@
                             <span><?= $isAdmin ? 'Admin' : 'Pengguna' ?></span>
                         </div>
                         <a href="<?= base_url('/upcoming') ?>" role="menuitem">
-                            <i class="fas fa-clock" aria-hidden="true"></i> Meeting saya
+                            <i class="fas fa-clock" aria-hidden="true"></i> Meeting terjadwal
                         </a>
                         <?php if ($isAdmin): ?>
                             <a href="<?= base_url('pegawai') ?>" role="menuitem">
-                                <i class="fas fa-users-cog" aria-hidden="true"></i> Kelola pegawai
+                                <i class="fas fa-users-cog" aria-hidden="true"></i> Manajemen Pengguna
                             </a>
                             <a href="<?= base_url('whatsapp') ?>" role="menuitem">
                                 <i class="fab fa-whatsapp" aria-hidden="true"></i> WhatsApp Gateway
                             </a>
+                            <a href="<?= base_url('admin/sso') ?>" role="menuitem">
+                                <i class="fas fa-key" aria-hidden="true"></i> Pengaturan SSO
+                            </a>
                         <?php endif; ?>
-                        <a href="<?= base_url('auth/logout') ?>" role="menuitem" class="danger">
-                            <i class="fas fa-sign-out-alt" aria-hidden="true"></i> Logout
-                        </a>
+                        <form method="post" action="<?= site_url('logout') ?>" role="none">
+                            <?= csrf_field('logoutCsrf') ?>
+                            <button type="submit" role="menuitem" class="danger">
+                                <i class="fas fa-sign-out-alt" aria-hidden="true"></i> Keluar
+                            </button>
+                        </form>
                     </div>
                 </div>
 
                 <button type="button" class="burger" id="burger" aria-controls="drawer" aria-expanded="false" aria-label="Buka menu">
-                    <i class="fas fa-bars" aria-hidden="true"></i>
+                    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 4h18M2 11h18M2 18h18"/></svg>
                 </button>
             <?php else: ?>
-                <a href="<?= base_url('auth/login') ?>" class="btn btn-primary btn-sm">
-                    <i class="fas fa-sign-in-alt" aria-hidden="true"></i> Login
+                <a href="<?= site_url('login') ?>" class="btn btn-primary btn-sm">
+                    Masuk
                 </a>
             <?php endif; ?>
         </div>
@@ -1055,31 +1003,34 @@
         <div class="drawer-header">
             <strong style="font-family:var(--font-display);">Menu</strong>
             <button type="button" class="btn btn-icon btn-ghost" id="drawerClose" aria-label="Tutup menu">
-                <i class="fas fa-times" aria-hidden="true"></i>
+                <span aria-hidden="true">&times;</span>
             </button>
         </div>
         <nav class="drawer-nav" aria-label="Navigasi mobile">
-            <a href="<?= base_url('/') ?>" class="drawer-link <?= $is('/') ? 'is-active' : '' ?>">
-                <i class="fas fa-calendar-alt" aria-hidden="true"></i> Calendar
-            </a>
-            <a href="<?= base_url('/upcoming') ?>" class="drawer-link <?= $is('/upcoming') ? 'is-active' : '' ?>">
-                <i class="fas fa-clock" aria-hidden="true"></i> Meeting
-            </a>
+            <?php foreach ($navigation as $path => $label): ?>
+                <a href="<?= esc(base_url($path), 'attr') ?>" class="drawer-link<?= $is($path) ? ' is-active' : '' ?>"<?= $is($path) ? ' aria-current="page"' : '' ?>><?= esc($label) ?></a>
+            <?php endforeach; ?>
             <?php if ($isAdmin): ?>
-                <a href="<?= base_url('meeting/all') ?>" class="drawer-link <?= $is('meeting/all') ? 'is-active' : '' ?>">
-                    <i class="fas fa-list" aria-hidden="true"></i> Semua Kegiatan
-                </a>
-                <a href="<?= base_url('pegawai') ?>" class="drawer-link <?= $is('pegawai') ? 'is-active' : '' ?>">
-                    <i class="fas fa-users" aria-hidden="true"></i> Pegawai
-                </a>
-                <a href="<?= base_url('ruangan') ?>" class="drawer-link <?= $is('ruangan') ? 'is-active' : '' ?>">
-                    <i class="fas fa-door-open" aria-hidden="true"></i> Ruangan
-                </a>
-                <a href="<?= base_url('whatsapp') ?>" class="drawer-link <?= $is('whatsapp') ? 'is-active' : '' ?>">
-                    <i class="fab fa-whatsapp" aria-hidden="true"></i> WhatsApp
+                <a href="<?= base_url('admin/sso') ?>" class="drawer-link <?= $is('admin/sso') ? 'is-active' : '' ?>">
+                    <i class="fas fa-key" aria-hidden="true"></i> Pengaturan SSO
                 </a>
             <?php endif; ?>
         </nav>
+        <div class="drawer-footer">
+            <div class="drawer-user">
+                <span class="user-avatar" style="width:38px;height:38px;font-size:.78rem;"><?= esc(user_initials($userName)) ?></span>
+                <div style="min-width:0;">
+                    <strong><?= esc($userName) ?></strong>
+                    <span><?= $isAdmin ? 'Admin' : 'Pengguna' ?></span>
+                </div>
+            </div>
+            <form method="post" action="<?= site_url('logout') ?>">
+                <?= csrf_field() ?>
+                <button type="submit" class="btn btn-secondary drawer-logout">
+                    <i class="fas fa-sign-out-alt" aria-hidden="true"></i> Keluar
+                </button>
+            </form>
+        </div>
     </div>
 </div>
 <?php endif; ?>
@@ -1088,11 +1039,44 @@
     <?= $this->renderSection('content') ?>
 </main>
 
-<footer class="footer">
-    <p class="footer-text">
-        &copy; <?= date('Y') ?> <span class="footer-brand">MeetingKU</span> — Sistem Manajemen Meeting
-    </p>
-</footer>
+<?php if ($loggedIn && config('Security')->tokenRandomize): ?>
+<?php
+    $csrfChannel = session('csrf_channel');
+    if ($csrfChannel === null) {
+        $csrfChannel = bin2hex(random_bytes(16));
+        session()->set('csrf_channel', $csrfChannel);
+    }
+?>
+<script>
+(() => {
+    if (typeof BroadcastChannel !== 'function') return;
+    const csrf = document.getElementById('logoutCsrf');
+    let channel;
+    try {
+        channel = new BroadcastChannel('meetingku:<?= $csrfChannel ?>');
+    } catch {
+        return; // Browser policy may block cross-tab messaging.
+    }
+    channel.onmessage = ({ origin, data }) => {
+        if (origin !== location.origin || typeof data !== 'string' || !/^[a-f0-9]{64}$/.test(data)) return;
+        for (const field of document.getElementsByName(csrf.name)) {
+            const form = field.form;
+            if (field.type !== 'hidden' || form?.method !== 'post') continue;
+            const action = form.getAttribute('action') || document.URL;
+            try {
+                if (new URL(action, document.baseURI).origin === location.origin) field.value = data;
+            } catch {
+                continue;
+            }
+        }
+    };
+    <?php if (isset($actionResult) || isset($handoverError)): ?>
+    // Only a consumed meeting receipt confirms a rotation. Share the masked field, never the cookie.
+    channel.postMessage(csrf.value);
+    <?php endif; ?>
+})();
+</script>
+<?php endif; ?>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js" defer integrity="sha384-ka7Sk0Gln4gmtz2MlQnikT1wXgYsOg+OMhuP+IlRH9sENBO0LRn5q+8nbTov4+1p" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
@@ -1398,17 +1382,6 @@
         window.addEventListener('resize', scheduleKebabReposition, { passive: true });
         window.addEventListener('scroll', scheduleKebabReposition, { capture: true, passive: true });
 
-        // ===== CTA fallback (if modal target absent on this page, jump to All) =====
-        var cta = document.getElementById('ctaCreateMeeting');
-        if (cta) {
-            cta.addEventListener('click', function(e) {
-                var modalEl = document.getElementById('createMeetingModal');
-                if (!modalEl) {
-                    e.preventDefault();
-                    window.location.href = '<?= base_url('/') ?>?action=create';
-                }
-            });
-        }
     });
 
     // ===== Copy confirmation helper (global) =====
@@ -1570,6 +1543,7 @@
         backdrop.setAttribute('role', 'alertdialog');
         backdrop.setAttribute('aria-modal', 'true');
         backdrop.setAttribute('aria-labelledby', 'centerAlertTitle');
+        var describedBy = [];
 
         var alert = document.createElement('div');
         alert.className = 'center-alert' + (type === 'error' ? ' is-error' : '');
@@ -1577,7 +1551,7 @@
         var icon = type === 'error' ? 'circle-exclamation' : 'triangle-exclamation';
         var listHtml = '';
         if (items && items.length) {
-            listHtml = '<ul class="center-alert-list">';
+            listHtml = '<ul class="center-alert-list" id="centerAlertList">';
             for (var i = 0; i < items.length; i++) {
                 var li = document.createElement('li');
                 li.textContent = items[i];
@@ -1589,20 +1563,25 @@
         // body is plain text; escape it via textContent then read innerHTML
         var bodyEl = document.createElement('p');
         bodyEl.className = 'center-alert-body';
+        bodyEl.id = 'centerAlertBody';
         bodyEl.textContent = body;
 
-        var titleEl = document.createElement('h5');
+        var titleEl = document.createElement('h2');
         titleEl.className = 'center-alert-title';
         titleEl.id = 'centerAlertTitle';
         titleEl.innerHTML = '<i class="fas fa-' + icon + '" aria-hidden="true"></i><span></span>';
         titleEl.querySelector('span').textContent = title;
 
         alert.appendChild(titleEl);
-        if (body) alert.appendChild(bodyEl);
+        if (body) { alert.appendChild(bodyEl); describedBy.push('centerAlertBody'); }
         if (listHtml) {
             var listWrap = document.createElement('div');
             listWrap.innerHTML = listHtml;
             alert.appendChild(listWrap.firstChild);
+            describedBy.push('centerAlertList');
+        }
+        if (describedBy.length) {
+            backdrop.setAttribute('aria-describedby', describedBy.join(' '));
         }
 
         var actions = document.createElement('div');

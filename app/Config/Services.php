@@ -2,6 +2,7 @@
 
 namespace Config;
 
+use App\Libraries\AccountsOidc;
 use CodeIgniter\Config\BaseService;
 
 /**
@@ -19,14 +20,17 @@ use CodeIgniter\Config\BaseService;
  */
 class Services extends BaseService
 {
-    /*
-     * public static function example($getShared = true)
-     * {
-     *     if ($getShared) {
-     *         return static::getSharedInstance('example');
-     *     }
-     *
-     *     return new \CodeIgniter\Example();
-     * }
-     */
+    public static function accounts(bool $getShared = true): AccountsOidc
+    {
+        if ($getShared) {
+            return static::getSharedInstance('accounts');
+        }
+
+        return new AccountsOidc(
+            (string) env('ACCOUNTS_URL', 'https://accounts.kaltarastats.id'),
+            (string) env('ACCOUNTS_CLIENT_ID', ''),
+            (string) env('ACCOUNTS_CLIENT_SECRET', ''),
+            config(App::class)->baseURL,
+        );
+    }
 }

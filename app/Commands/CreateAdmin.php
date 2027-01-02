@@ -22,7 +22,7 @@ class CreateAdmin extends BaseCommand
             return;
         }
 
-        $nip = CLI::prompt('Enter NIP (18 digits)', null, 'required|exact_length[18]|numeric');
+        $nip = CLI::prompt('Enter a non-Menara NIP (18 digits)', null, 'required|exact_length[18]|regex_match[/^[0-9]{18}$/]');
         if ($pegawaiModel->where('nip', $nip)->first()) {
             CLI::error('NIP already exists');
             return;
@@ -36,11 +36,10 @@ class CreateAdmin extends BaseCommand
             'password' => $password,
             'nama'     => $nama,
             'nip'      => $nip,
-            'is_admin' => true
         ];
 
         try {
-            $created = $pegawaiModel->insert($data);
+            $created = $pegawaiModel->createBootstrapAdmin($data);
             if ($created !== false) {
                 CLI::write('Admin user created successfully', 'green');
                 $user = $pegawaiModel->where('username', $username)->first();
@@ -62,8 +61,8 @@ class CreateAdmin extends BaseCommand
                     CLI::error('- ' . $error);
                 }
             }
-        } catch (\Exception $e) {
-            CLI::error('Error creating admin user: ' . $e->getMessage());
+        } catch (\Exception) {
+            CLI::error('Failed to create local admin. Check database connectivity and migrations.');
         }
     }
 }

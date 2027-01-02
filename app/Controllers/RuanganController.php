@@ -45,7 +45,11 @@ class RuanganController extends Controller
             'is_active' => bool_val($this->request->getPost('is_active'))
         ];
 
-        if ($this->ruanganModel->insert($data) === false) {
+        $created = $this->ruanganModel->writeAsAdmin(
+            (int) session('pegawai_id'),
+            fn (): bool => $this->ruanganModel->insert($data, false),
+        );
+        if (!$created) {
             $errors = array_intersect_key($this->ruanganModel->errors(), $data);
             return redirect()->to('/ruangan')
                 ->with('error', $errors ? implode(' ', $errors) : 'Gagal menyimpan data ruangan')
@@ -89,7 +93,11 @@ class RuanganController extends Controller
             'is_active' => bool_val($this->request->getPost('is_active'))
         ];
 
-        if (!$this->ruanganModel->update($ruangan['id'], $data)) {
+        $updated = $this->ruanganModel->writeAsAdmin(
+            (int) session('pegawai_id'),
+            fn (): bool => $this->ruanganModel->update($ruangan['id'], $data),
+        );
+        if (!$updated) {
             $errors = array_intersect_key($this->ruanganModel->errors(), $data);
             return redirect()->to('/ruangan/edit/' . $ruangan['id'])
                 ->with('error', $errors ? implode(' ', $errors) : 'Gagal memperbarui data ruangan')
@@ -118,7 +126,10 @@ class RuanganController extends Controller
         }
 
         try {
-            $deleted = $this->ruanganModel->delete($id);
+            $deleted = $this->ruanganModel->writeAsAdmin(
+                (int) session('pegawai_id'),
+                fn (): bool => $this->ruanganModel->delete($id),
+            );
         } catch (DatabaseException $e) {
             // A booking can reference the room after the precheck.
             log_message('error', 'Could not delete room {id}: {message}', ['id' => $id, 'message' => $e->getMessage()]);
@@ -147,15 +158,40 @@ class RuanganController extends Controller
         }
 
         $loggedIn = (bool) session()->get('logged_in');
+        $isAdmin = $loggedIn && $this->isAdmin();
         if ($loggedIn) {
             $this->response->setHeader('Cache-Control', 'private, no-store');
         }
 
+        $meetings = $this->ruanganModel->getMeetings($roomId, $date, $loggedIn);
+        $events = array_map(static function (array $meeting) use ($ruangan, $loggedIn): array {
+            return [
+                'id' => $meeting['id'],
+                'title' => $meeting['nama_keg'],
+                'start' => str_replace(' ', 'T', $meeting['waktu_mulai']),
+                'end' => str_replace(' ', 'T', $meeting['waktu_selesai']),
+                'extendedProps' => [
+                    'ruangan' => $ruangan['nama_ruangan'],
+                    'ruangan_id' => (int) $ruangan['id'],
+                    'tipe' => $ruangan['tipe'],
+                    'status' => $meeting['status'],
+                    'pegawai' => $loggedIn ? ($meeting['nama_pegawai'] ?? null) : null,
+                    'jumlah_peserta' => null,
+                    'fasilitas' => '',
+                    'canManage' => false,
+                ],
+            ];
+        }, $meetings);
+
         return view('ruangan/meetings', [
-            'meetings' => $this->ruanganModel->getMeetings($roomId, $date, $loggedIn),
+            'meetings' => $meetings,
             'ruangan' => $ruangan,
             'date' => $date,
             'loggedIn' => $loggedIn,
+            'isAdmin' => $isAdmin,
+            'events' => $events,
+            'approvedMeeting' => null,
+            'actionResult' => null,
         ]);
     }
 }

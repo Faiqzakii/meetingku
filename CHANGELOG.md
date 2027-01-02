@@ -7,8 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Optional Accounts sign-in with a local emergency administrator. In **Manajemen Pengguna → Tambah dari Menara**, administrators can search by name or NIP, then confirm one new SSO-only employee or link an existing account. Sync and sign-in never add users. Name/NIP updates for linked accounts are optional and can be previewed. MeetingKu never imports roles.
+- Revoke sessions and cancel pending personal WhatsApp messages when employees leave. Scheduled snapshots check for departures followed by a return. Manual recovery can skip that history and requires an access review. Returning administrators need local reconfirmation.
+- Transfer upcoming meetings while preserving the creator, transfer history and pending group edits. Existing host tokens rotate on transfer. Personal handover alerts direct the new owner to the current schedule and links in MeetingKu.
+- **Upgrade:** stop all writers, workers and schedulers, take a full backup and run `php spark migrate` before restarting with new images only. After `AddAccountsSso`, `AutomateMenara` and `AddMeetingOwnershipHistory`, `DisableMenaraAutoCreation` clears legacy provisioning settings without changing existing users or identity sync. Rollback does not restore those settings, but an old backup might. Check them before restarting older versions. Reversing earlier migrations loses access safeguards and ownership history without undoing account changes or transfers. Resolve suspended administrator grants before rollback or `AutomateMenara` will refuse to downgrade. See [setup and recovery](README.md#accounts-sso-dan-menara).
+
 ### Fixed
-- Restrict Zoom host links to the booking owner and administrators, rotate unexpired host tokens, and prevent shared Zoom sessions from being changed or deleted by one booking.
+- Return failed meeting edits to the original meeting and failed creations to the original calendar or schedule. Other tabs no longer inherit the form values. If the meeting changed, the editor shows the latest data instead.
+- Keep meeting actions on the original calendar or filtered list across tabs. Approving an Online or Hybrid meeting still shows the Zoom options after it leaves the pending list. Failed transfers return to the same meeting.
+- Keep already-open forms usable after a meeting action in another tab of the same login on browsers that support BroadcastChannel.
+- Stop Menara sync at the last saved page when `data` is an object, including `{}`. Empty change lists (`[]`) remain valid.
+- Reject invalid facility selections before saving or queuing WhatsApp messages. Meeting lists and forms skip non-text entries in older bookings. Older facility formats no longer cancel queued notices for unchanged meetings.
+- Require a valid Menara cursor, a complete snapshot within 36 hours and a successful latest sync within 30 minutes for SSO activation, additions, links and ID replacements. Requests pending for more than 10 minutes also block these actions. Emergency sign-in and disabling SSO remain available. Review the local account and role in SSO settings before confirming. `menara:link` stays read-only unless given a single bare `--apply`.
+- Reject invalid `menara:sync` arguments, including `--snapshot false` and `--snapshot 0`. Use no options, `--snapshot` or `--snapshot --skip-history` without values.
+- Restore **Kirim Zoom** for eligible bookings with a manual link but no Zoom meeting ID. Administrators can confirm replacement or cancel to keep the link.
+- **Database recovery:** before reopening access, rotate restored host tokens with `php spark zoom:rotate-host-tokens --apply` (omit `--apply` to preview), verify ownership and reconcile quarantined WhatsApp messages. Revoking sessions alone does not invalidate restored links. See [recovery steps](README.md#pemulihan-database).
+- Require a working emergency administrator and an exact, unique 18-digit NIP for manual linking. Administrators can verify and replace a retired Menara ID without losing the account or meeting history. Replacement revokes sessions, cancels pending personal messages and suspends admin access pending separate approval.
+- Reconcile missing status, NIP, name and unit even for absent or deleted employees without restoring access. Apply changes crossing the snapshot boundary together before updating linked accounts. Recovery with `--snapshot --skip-history` requires complete rows and disabled identity updates. See [snapshot recovery](README.md#jadwal-dan-pemulihan-data).
+- Match Menara status exactly when listing meetings for handover.
+- Recheck the caller's session and permissions inside meeting and room transactions. If access changes during Zoom creation, review the operation with `zoom:reconcile` before retrying.
+- Use the meeting owner as the original creator when a legacy dump omits `created_by` and the target has that column. Preserve explicit values, including `NULL`. Protect emergency access and active SSO or automation settings during employee imports. See [import prerequisites](README.md#import-data-mysql-ke-postgresql).
+- Show Zoom host links only to the booking owner and administrators in MeetingKu, rotate unexpired host tokens, and prevent shared Zoom sessions from being changed or deleted by one booking. The link itself works without signing in.
 - Remove legacy session archives, dumps, and logs from the release. Upgrade CodeIgniter, PhpSpreadsheet, and PHPUnit and require PHP 8.2.
 - Commit one WhatsApp claim before sending, quarantine uncertain outcomes for reconciliation, and make daily summary catch-up atomic and idempotent.
 - Reject replayed meeting form tokens. Bound calendar and list queries and keep CSV/print exports independent of pagination.

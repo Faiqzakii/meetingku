@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Libraries\AccountAccess;
+use Closure;
 use CodeIgniter\Database\BaseBuilder;
 use CodeIgniter\Database\Exceptions\DatabaseException;
 use CodeIgniter\Model;
@@ -39,6 +41,27 @@ class RuanganModel extends Model
             'in_list' => 'Tipe ruangan harus Online, Offline, atau Hybrid'
         ]
     ];
+
+    public function writeAsAdmin(int $actor, Closure $write): bool
+    {
+        if ($this->db->transDepth !== 0 || !$this->db->transBegin()) {
+            throw new DatabaseException('Gagal memulai transaksi ruangan.');
+        }
+        $committed = false;
+        try {
+            $access = new AccountAccess($this->db);
+            if (!$access->lockedAdmin($access->settings(true), $actor) || !$write()) {
+                return false;
+            }
+            $committed = $this->db->transStatus() && $this->db->transCommit();
+            return $committed;
+        } finally {
+            if (!$committed) {
+                $this->db->transRollback();
+                $this->db->resetTransStatus();
+            }
+        }
+    }
 
     public function canDelete($ruanganId)
     {
@@ -105,7 +128,7 @@ class RuanganModel extends Model
     {
         $nextDate = (new DateTimeImmutable($date))->modify('+1 day')->format('Y-m-d');
         $builder = $this->db->table('meeting')
-            ->select('meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status')
+            ->select('meeting.id, meeting.nama_keg, meeting.waktu_mulai, meeting.waktu_selesai, meeting.status, meeting.ruangan_id')
             ->where('meeting.ruangan_id', $ruanganId)
             ->where('meeting.waktu_mulai <', $nextDate . ' 00:00:00')
             ->where('meeting.waktu_selesai >', $date . ' 00:00:00')

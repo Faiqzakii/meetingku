@@ -21,7 +21,8 @@ COPY composer.json composer.lock ./
 RUN composer install --no-dev --prefer-dist --no-interaction --no-scripts --optimize-autoloader
 COPY . .
 RUN composer dump-autoload --optimize \
-    && chown -R www-data:www-data writable
+    && chown -R www-data:www-data writable \
+    && printf '%s\n' '[www]' 'access.format = "%R - %u %t %m %s"' > /usr/local/etc/php-fpm.d/zzz-access.conf
 
 EXPOSE 9000
 

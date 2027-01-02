@@ -3,10 +3,7 @@
 <?= $this->section('content') ?>
 <div class="page-header">
     <div>
-        <h2 class="page-title">
-            <i class="fas fa-pen-to-square" aria-hidden="true"></i>
-            Edit Ruangan
-        </h2>
+        <h1 class="page-title">Edit ruangan</h1>
         <p class="page-subtitle"><?= esc($ruangan['nama_ruangan']) ?></p>
     </div>
     <div class="page-actions">
