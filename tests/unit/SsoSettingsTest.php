@@ -88,13 +88,23 @@ final class SsoSettingsTest extends CIUnitTestCase
         return $this->postForm('auth/login', ['username' => $username, 'password' => self::PASSWORD]);
     }
 
+    public function testEmergencyAdminCanConfirmExistingLocalPassword(): void
+    {
+        $password = 'contoh1234';
+        $hash = password_hash($password, PASSWORD_BCRYPT, ['cost' => 4]);
+        $this->db->table('pegawai')->where('id', 3)->update(['password' => $hash]);
+        $this->manage('emergency', ['pegawai_id' => '3', 'password' => $password])->assertSessionHas('success');
+        $this->assertSame(3, $this->db->table('sso_settings')->get()->getRowArray()['emergency_pegawai_id']);
+        $this->assertSame($hash, $this->db->table('pegawai')->where('id', 3)->get()->getRowArray()['password']);
+    }
+
     public function testReadinessSwitchAndEmergencyAuditAlsoWorkWhenProviderIsUnavailable(): void
     {
         $this->withSession([])->get('login')->assertDontSee('Masuk dengan Accounts');
         $this->withSession([])->get('sso/start')->assertRedirectTo(site_url('login'));
         $this->manage('enable')->assertSessionHas('error');
         $this->assertSame(0, $this->db->table('sso_settings')->get()->getRowArray()['enabled']);
-        $this->manage('emergency', ['pegawai_id' => '3', 'password' => 'abc'])->assertSessionHas('error');
+        $this->manage('emergency', ['pegawai_id' => '3', 'password' => ''])->assertSessionHas('error');
         $this->manage('emergency', ['pegawai_id' => '2', 'password' => self::PASSWORD])->assertSessionHas('error');
         $this->manage('emergency', ['pegawai_id' => '1', 'password' => 'wrong-test-only-passphrase'])->assertSessionHas('error');
         $this->assertStringNotContainsString('wrong-test-only-passphrase', serialize($_SESSION));

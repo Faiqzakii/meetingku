@@ -74,7 +74,7 @@
     <section class="card card-section">
         <h2>Admin darurat: <?= esc($emergencyName) ?></h2>
         <p class="page-subtitle">Login darurat terakhir: <?= esc($lastLogin ?? 'belum tercatat') ?>. Uji login setiap tiga bulan dan sebelum mengaktifkan SSO.</p>
-        <p class="page-subtitle">Siapkan satu akun admin aktif tanpa tautan Menara. Gunakan kata sandi acak sepanjang 20–72 byte dan simpan di pengelola kata sandi. Untuk mengubah akun darurat, tunjuk pengganti terlebih dahulu.</p>
+        <p class="page-subtitle">Pilih admin lokal aktif tanpa tautan Menara dan masukkan kata sandinya saat ini. Untuk mengubah akun darurat, tunjuk pengganti terlebih dahulu.</p>
         <?php if ($candidates): ?>
             <form class="sso-form" method="post" action="<?= $url ?>">
                 <?= csrf_field() ?>
@@ -89,7 +89,7 @@
                 </div>
                 <div class="field">
                     <label for="emergencyPassword" class="field-label">Kata sandi akun yang dipilih</label>
-                    <input class="input" type="password" id="emergencyPassword" name="password" autocomplete="current-password" minlength="20" maxlength="72" required>
+                    <input class="input" type="password" id="emergencyPassword" name="password" autocomplete="current-password" required>
                 </div>
                 <button type="submit" class="btn btn-secondary" name="action" value="emergency">Tetapkan admin darurat</button>
             </form>

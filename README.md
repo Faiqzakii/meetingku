@@ -106,7 +106,7 @@ Akun yang sudah ditautkan harus aktif di MeetingKu dan berstatus `AKTIF` atau `C
    ```
 
 3. Uji login, kalender, CRUD, Zoom, WhatsApp dan `/healthz`. Jika tidak memakai Menara, cukup jalankan keempat service utama. Jika sudah memakai Menara, buat ulang juga `meetingku-menara` dari image baru setelah migrasi, meskipun SSO dimatikan. Jangan menyalin rahasia layanan ke profil lain atau membagikan keluaran konfigurasi Compose yang sudah berisi nilainya.
-4. Sebelum menautkan akun atau mengaktifkan otomatisasi, siapkan satu admin lokal aktif tanpa tautan. Gunakan kata sandi acak (20–72 byte) dan simpan di pengelola kata sandi. Di **Pengaturan SSO** (`/admin/sso`), tetapkan admin darurat dan konfirmasi kata sandi akun itu. Uji login darurat, periksa catatan setiap penggunaannya, dan ulangi pengujian **setiap tiga bulan**. Tetapkan pengganti sebelum mengubah akun yang dilindungi.
+4. Sebelum menautkan akun atau mengaktifkan otomatisasi, siapkan satu admin lokal aktif tanpa tautan. Gunakan kata sandi yang kuat dan simpan di pengelola kata sandi. Di **Pengaturan SSO** (`/admin/sso`), tetapkan admin darurat dan konfirmasi kata sandi akun itu. Uji login darurat, periksa catatan setiap penggunaannya, dan ulangi pengujian **setiap tiga bulan**. Tetapkan pengganti sebelum mengubah akun yang dilindungi.
 
 ### Pendaftaran dan rahasia server
 

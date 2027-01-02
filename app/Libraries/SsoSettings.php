@@ -385,9 +385,9 @@ final readonly class SsoSettings
         if ($action === 'emergency') {
             $password = $input['password'] ?? null;
             if (!AccountAccess::admin($employee) || $employee['sso_only'] || (int) $employee['is_active'] !== 1 || $employee['menara_id'] !== null
-                || !is_string($password) || mb_strlen(trim($password)) < 20 || strlen($password) > 72
+                || !is_string($password) || mb_strlen($password) < 3
                 || !password_verify($password, $employee['password'])) {
-                throw new DomainException('Periksa akun admin dan kata sandinya. Gunakan kata sandi acak sepanjang 20–72 byte.');
+                throw new DomainException('Periksa akun admin dan kata sandinya.');
             }
             $this->db->table('sso_settings')->where('id', 1)->update(['emergency_pegawai_id' => $id]);
             return 'Admin darurat sudah ditetapkan. Uji login lokal di jendela privat sebelum mengaktifkan SSO.';
